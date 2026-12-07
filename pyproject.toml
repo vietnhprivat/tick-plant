@@ -1,0 +1,35 @@
+[project]
+name = "tick-plant"
+version = "0.1.0"
+description = "Self-hosted crypto market data platform (learning project)"
+requires-python = ">=3.13"
+dependencies = ["tickplant"]
+
+[dependency-groups]
+dev = [
+    "pre-commit",
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+tickplant = { workspace = true }
+
+[tool.uv.workspace]
+members = [
+    "pipeline",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "DTZ"]
+
+[tool.pytest.ini_options]
+testpaths = ["pipeline/tests"]
+addopts = "-ra --strict-markers"
