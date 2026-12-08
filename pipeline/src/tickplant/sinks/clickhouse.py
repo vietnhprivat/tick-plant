@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import signal
 import time
 from dataclasses import astuple, fields
 
@@ -31,6 +32,7 @@ def flush(
 
 
 def main() -> None:
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",

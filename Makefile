@@ -20,17 +20,17 @@ lint:
 	uv run ruff check .
 
 up:
-	docker compose up -d
+	docker compose up -d --build
 
 down:
 	docker compose down
 
 reset:
 	docker compose down -v
-	docker compose up -d
+	docker compose up -d --build
 
 logs:
-	docker compose logs -f kafka
+	docker compose logs -f producer sink
 
 topics:
 	docker compose run --rm kafka-init
