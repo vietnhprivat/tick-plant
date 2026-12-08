@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 TABLES: dict[type[Quote | Trade], str] = {Quote: "quotes", Trade: "trades"}
 
 
+def to_row(model: type[Quote | Trade], value: bytes) -> tuple:
+    data = json.loads(value)
+    return astuple(model(**{field.name: data[field.name] for field in fields(model)}))
+
+
 def flush(
     client: Client, consumer: Consumer, buffers: dict[type[Quote | Trade], list[tuple]]
 ) -> None:
@@ -84,7 +89,20 @@ def main() -> None:
                 continue
 
             model = models[topic]
-            buffers[model].append(astuple(model(**json.loads(value))))
+            try:
+                row = to_row(model, value)
+            except (ValueError, KeyError, TypeError) as error:
+                logger.error(
+                    "skipping %s[%s]@%s: %r %r",
+                    topic,
+                    message.partition(),
+                    message.offset(),
+                    error,
+                    value,
+                )
+                continue
+
+            buffers[model].append(row)
             pending += 1
     except KeyboardInterrupt:
         pass
