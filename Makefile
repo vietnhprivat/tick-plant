@@ -8,6 +8,7 @@ help:
 
 sync:
 	uv sync
+	uv sync --project flink
 
 test:
 	uv run pytest
