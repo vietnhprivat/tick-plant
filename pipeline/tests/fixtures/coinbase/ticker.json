@@ -1,0 +1,27 @@
+{
+  "channel": "ticker",
+  "timestamp": "2026-12-08T14:16:50.89024294Z",
+  "sequence_num": 7,
+  "events": [
+    {
+      "type": "update",
+      "tickers": [
+        {
+          "type": "ticker",
+          "product_id": "BTC-USD",
+          "price": "47585.5",
+          "volume_24_h": "23665.69526258",
+          "low_24_h": "46048.81",
+          "high_24_h": "48264.72",
+          "low_52_w": "40810.66",
+          "high_52_w": "97963.62",
+          "price_percent_chg_24_h": "2.08873699634643",
+          "best_bid": "47577.56",
+          "best_ask": "47579.22",
+          "best_bid_quantity": "0.00021168",
+          "best_ask_quantity": "0.021"
+        }
+      ]
+    }
+  ]
+}
