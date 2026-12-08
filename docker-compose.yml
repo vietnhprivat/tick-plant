@@ -183,7 +183,7 @@ services:
     volumes:
       - ./flink/jobs:/opt/flink/jobs:ro
       - ./flink/submit.sh:/opt/flink/submit.sh:ro
-    entrypoint: ["/bin/bash", "/opt/flink/submit.sh"]
+    command: ["bash", "/opt/flink/submit.sh"]
     restart: "no"
 
 volumes:
