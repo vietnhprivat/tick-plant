@@ -1,0 +1,96 @@
+import json
+import logging
+import os
+import time
+from dataclasses import astuple, fields
+
+import clickhouse_connect
+from clickhouse_connect.driver.client import Client
+from confluent_kafka import Consumer
+
+from tickplant.models import Quote, Trade
+
+logger = logging.getLogger(__name__)
+
+TABLES: dict[type[Quote | Trade], str] = {Quote: "quotes", Trade: "trades"}
+
+
+def flush(
+    client: Client, consumer: Consumer, buffers: dict[type[Quote | Trade], list[tuple]]
+) -> None:
+    counts = []
+    for model, rows in buffers.items():
+        if not rows:
+            continue
+        columns = [field.name for field in fields(model)]
+        client.insert(TABLES[model], rows, column_names=columns)
+        counts.append(f"{len(rows)} {TABLES[model]}")
+        rows.clear()
+    consumer.commit(asynchronous=False)
+    logger.info("inserted %s", ", ".join(counts))
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    batch_size = int(os.environ.get("SINK_BATCH_SIZE", "1000"))
+    flush_seconds = float(os.environ.get("SINK_FLUSH_SECONDS", "1"))
+    models: dict[str, type[Quote | Trade]] = {
+        os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"): Quote,
+        os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"): Trade,
+    }
+
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "tickplant"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", "tickplant"),
+        database="tickplant",
+    )
+    consumer = Consumer(
+        {
+            "bootstrap.servers": os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+            "group.id": "clickhouse-sink",
+            "enable.auto.commit": False,
+            "auto.offset.reset": "earliest",
+        }
+    )
+    consumer.subscribe(list(models))
+
+    buffers: dict[type[Quote | Trade], list[tuple]] = {model: [] for model in TABLES}
+    pending = 0
+    next_flush = time.monotonic() + flush_seconds
+    try:
+        while True:
+            if pending >= batch_size or time.monotonic() >= next_flush:
+                if pending:
+                    flush(client, consumer, buffers)
+                pending = 0
+                next_flush = time.monotonic() + flush_seconds
+
+            message = consumer.poll(0.1)
+            if message is None:
+                continue
+            if message.error():
+                logger.error("kafka error: %s", message.error())
+                continue
+            value = message.value()
+            topic = message.topic()
+            if value is None or topic is None:
+                continue
+
+            model = models[topic]
+            buffers[model].append(astuple(model(**json.loads(value))))
+            pending += 1
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if pending:
+            flush(client, consumer, buffers)
+        consumer.close()
+
+
+if __name__ == "__main__":
+    main()
