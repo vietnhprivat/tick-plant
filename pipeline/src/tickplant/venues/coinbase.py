@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 VENUE = "coinbase"
 URL = "wss://advanced-trade-ws.coinbase.com"
+TAKER_SIDE = {"BUY": "sell", "SELL": "buy"}
 
 
 async def stream(symbols: list[str], url: str = URL) -> AsyncIterator[tuple[str | bytes, int]]:
@@ -70,7 +71,7 @@ def parse(raw: str | bytes, received_at: int) -> list[Quote | Trade]:
                         trade_id=trade["trade_id"],
                         price=trade["price"],
                         size=trade["size"],
-                        side=trade["side"].lower(),
+                        taker_side=TAKER_SIDE[trade["side"]],
                         exchange_ts=to_nanoseconds(trade["time"]),
                         recv_ts=received_at,
                     )
