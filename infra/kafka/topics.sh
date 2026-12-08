@@ -4,7 +4,7 @@ set -euo pipefail
 BOOTSTRAP_SERVERS="${BOOTSTRAP_SERVERS:-kafka:19092}"
 KAFKA_TOPICS=/opt/kafka/bin/kafka-topics.sh
 
-for topic in "${KAFKA_TOPIC_QUOTES:-md.quotes}" "${KAFKA_TOPIC_TRADES:-md.trades}"; do
+for topic in "${KAFKA_TOPIC_QUOTES:-md.quotes}" "${KAFKA_TOPIC_TRADES:-md.trades}" derived.bars.1m derived.spreads.1m; do
   "$KAFKA_TOPICS" --bootstrap-server "$BOOTSTRAP_SERVERS" \
     --create --if-not-exists \
     --topic "$topic" \

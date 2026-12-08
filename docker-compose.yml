@@ -133,6 +133,60 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     restart: unless-stopped
 
+  flink-jobmanager:
+    build: flink
+    image: tick-plant-flink
+    container_name: flink-jobmanager
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment:
+      FLINK_PROPERTIES: &flink-properties |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 4
+        taskmanager.memory.process.size: 2g
+        execution.checkpointing.interval: 10s
+        execution.checkpointing.dir: file:///opt/flink/checkpoints
+        restart-strategy.type: exponential-delay
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081/overview"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  flink-taskmanager:
+    image: tick-plant-flink
+    container_name: flink-taskmanager
+    command: taskmanager
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+    environment:
+      FLINK_PROPERTIES: *flink-properties
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+    restart: unless-stopped
+
+  flink-submit:
+    image: tick-plant-flink
+    container_name: flink-submit
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      flink-taskmanager:
+        condition: service_started
+    environment:
+      FLINK_PROPERTIES: *flink-properties
+    volumes:
+      - ./flink/jobs:/opt/flink/jobs:ro
+      - ./flink/submit.sh:/opt/flink/submit.sh:ro
+    entrypoint: ["/bin/bash", "/opt/flink/submit.sh"]
+    restart: "no"
+
 volumes:
   kafka-data:
   clickhouse-data:
+  flink-checkpoints:
