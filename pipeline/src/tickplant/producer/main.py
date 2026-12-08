@@ -19,6 +19,18 @@ def on_delivery(error: KafkaError | None, message: Message) -> None:
         logger.error("delivery to %s failed: %s", message.topic(), error)
 
 
+def is_new_trade(trade: Trade, last_trade_ids: dict[str, int]) -> bool:
+    trade_id = int(trade.trade_id)
+    last_trade_id = last_trade_ids.get(trade.symbol)
+    if last_trade_id is not None and trade_id <= last_trade_id:
+        return False
+    if last_trade_id is not None and trade_id > last_trade_id + 1:
+        missed = trade_id - last_trade_id - 1
+        logger.warning("%s missed %d trades after %d", trade.symbol, missed, last_trade_id)
+    last_trade_ids[trade.symbol] = trade_id
+    return True
+
+
 async def run() -> None:
     symbols = os.environ.get("SYMBOLS", "BTC-USD,ETH-USD").split(",")
     url = os.environ.get("COINBASE_WS_URL", coinbase.URL)
@@ -34,9 +46,12 @@ async def run() -> None:
             "linger.ms": 20,
         }
     )
+    last_trade_ids: dict[str, int] = {}
     try:
         async for raw, received_at in coinbase.stream(symbols, url):
             for record in coinbase.parse(raw, received_at):
+                if isinstance(record, Trade) and not is_new_trade(record, last_trade_ids):
+                    continue
                 producer.produce(
                     topics[type(record)],
                     key=record.symbol,

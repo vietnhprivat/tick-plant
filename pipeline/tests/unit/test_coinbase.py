@@ -24,20 +24,31 @@ def test_parse_ticker_returns_quote() -> None:
     ]
 
 
-def test_parse_market_trades_returns_one_trade_per_entry() -> None:
+def test_parse_market_trades_returns_one_trade_per_entry_oldest_first() -> None:
     records = parse((FIXTURES / "market_trades.json").read_text(), RECEIVED_AT)
 
-    assert len(records) == 2
-    assert records[0] == Trade(
-        venue="coinbase",
-        symbol="BTC-USD",
-        trade_id="1175949444",
-        price="47588.66",
-        size="0.00186909",
-        taker_side="buy",
-        exchange_ts=1796739412830640000,
-        recv_ts=RECEIVED_AT,
-    )
+    assert records == [
+        Trade(
+            venue="coinbase",
+            symbol="BTC-USD",
+            trade_id="1175949443",
+            price="47588.66",
+            size="0.00021168",
+            taker_side="buy",
+            exchange_ts=1796739412830640000,
+            recv_ts=RECEIVED_AT,
+        ),
+        Trade(
+            venue="coinbase",
+            symbol="BTC-USD",
+            trade_id="1175949444",
+            price="47588.66",
+            size="0.00186909",
+            taker_side="buy",
+            exchange_ts=1796739412830640000,
+            recv_ts=RECEIVED_AT,
+        ),
+    ]
 
 
 def test_parse_heartbeat_returns_nothing() -> None:
