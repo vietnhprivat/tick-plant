@@ -1,4 +1,4 @@
-.PHONY: help sync test fmt lint
+.PHONY: help sync test fmt lint up down reset logs topics
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -16,3 +16,19 @@ fmt:
 lint:
 	uv run ruff format --check .
 	uv run ruff check .
+
+up:
+	docker compose up -d
+
+down:
+	docker compose down
+
+reset:
+	docker compose down -v
+	docker compose up -d
+
+logs:
+	docker compose logs -f kafka
+
+topics:
+	docker compose run --rm kafka-init
