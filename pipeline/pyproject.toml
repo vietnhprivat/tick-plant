@@ -4,9 +4,15 @@ version = "0.1.0"
 description = "Market data capture: venue WebSockets to Kafka, Kafka to ClickHouse, Parquet export"
 requires-python = ">=3.13"
 dependencies = [
-    "clickhouse-connect>=1.14.0",
     "confluent-kafka>=2.16.2",
+]
+
+[project.optional-dependencies]
+producer = [
     "websockets>=17.4",
+]
+sink = [
+    "clickhouse-connect>=1.14.0",
 ]
 
 [build-system]

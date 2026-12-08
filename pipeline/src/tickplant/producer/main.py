@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 from dataclasses import asdict
 
 from confluent_kafka import KafkaError, Message, Producer
@@ -49,6 +50,7 @@ async def run() -> None:
 
 
 def main() -> None:
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
