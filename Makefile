@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -23,6 +23,9 @@ lint:
 
 up:
 	docker compose up -d --build
+
+deploy:
+	docker compose up -d --build --no-deps producer sink
 
 down:
 	docker compose down
