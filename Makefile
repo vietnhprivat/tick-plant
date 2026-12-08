@@ -1,4 +1,6 @@
-.PHONY: help sync test fmt lint up down reset logs topics producer consumer
+BASE ?= origin/main
+
+.PHONY: help sync test fmt lint up down reset logs topics producer consumer clickhouse migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -38,3 +40,12 @@ producer:
 
 consumer:
 	uv run python -m tickplant.consumer.main
+
+clickhouse:
+	docker compose exec clickhouse clickhouse-client --user tickplant --password tickplant
+
+migrate:
+	docker compose run --rm clickhouse-migrate
+
+check-migrations:
+	bash infra/clickhouse/check_migrations.sh $(BASE)
