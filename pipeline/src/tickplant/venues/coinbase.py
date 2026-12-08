@@ -63,7 +63,7 @@ def parse(raw: str | bytes, received_at: int) -> list[Quote | Trade]:
 
     elif message.get("channel") == "market_trades":
         for event in message["events"]:
-            for trade in event["trades"]:
+            for trade in sorted(event["trades"], key=lambda trade: int(trade["trade_id"])):
                 records.append(
                     Trade(
                         venue=VENUE,
