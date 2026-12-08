@@ -60,5 +60,42 @@ services:
       KAFKA_CLUSTERS_0_NAME: tick-plant
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.59.11
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tickplant}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tickplant}
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  clickhouse-migrate:
+    image: clickhouse/clickhouse-server:26.8.59.11
+    container_name: clickhouse-migrate
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tickplant}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tickplant}
+    volumes:
+      - ./infra/clickhouse:/infra:ro
+    entrypoint: ["/bin/bash", "/infra/migrate.sh"]
+    restart: "no"
+
 volumes:
   kafka-data:
+  clickhouse-data:
