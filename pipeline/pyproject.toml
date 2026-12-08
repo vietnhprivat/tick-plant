@@ -3,7 +3,9 @@ name = "tickplant"
 version = "0.1.0"
 description = "Market data capture: venue WebSockets to Kafka, Kafka to ClickHouse, Parquet export"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "websockets>=17.4",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.16,<0.13.0"]
