@@ -1,0 +1,10 @@
+.git
+.github
+.venv
+data
+plans
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+pipeline/tests
+.env

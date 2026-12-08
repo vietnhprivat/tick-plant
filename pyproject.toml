@@ -3,7 +3,7 @@ name = "tick-plant"
 version = "0.1.0"
 description = "Self-hosted crypto market data platform (learning project)"
 requires-python = ">=3.13"
-dependencies = ["tickplant"]
+dependencies = ["tickplant[producer,sink]"]
 
 [dependency-groups]
 dev = [
