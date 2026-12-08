@@ -1,4 +1,4 @@
-.PHONY: help sync test fmt lint up down reset logs topics producer
+.PHONY: help sync test fmt lint up down reset logs topics producer consumer
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -35,3 +35,6 @@ topics:
 
 producer:
 	uv run python -m tickplant.producer.main
+
+consumer:
+	uv run python -m tickplant.consumer.main
