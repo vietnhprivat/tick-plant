@@ -1,0 +1,28 @@
+{
+  "channel": "market_trades",
+  "timestamp": "2026-12-08T14:16:52.874753187Z",
+  "sequence_num": 36,
+  "events": [
+    {
+      "type": "update",
+      "trades": [
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1175949444",
+          "price": "47588.66",
+          "size": "0.00186909",
+          "time": "2026-12-08T14:16:52.83064Z",
+          "side": "SELL"
+        },
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1175949443",
+          "price": "47588.66",
+          "size": "0.00021168",
+          "time": "2026-12-08T14:16:52.83064Z",
+          "side": "SELL"
+        }
+      ]
+    }
+  ]
+}

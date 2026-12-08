@@ -1,4 +1,4 @@
-.PHONY: help sync test fmt lint up down reset logs topics
+.PHONY: help sync test fmt lint up down reset logs topics producer
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -32,3 +32,6 @@ logs:
 
 topics:
 	docker compose run --rm kafka-init
+
+producer:
+	uv run python -m tickplant.producer.main
