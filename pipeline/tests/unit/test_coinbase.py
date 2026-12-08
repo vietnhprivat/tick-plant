@@ -34,7 +34,7 @@ def test_parse_market_trades_returns_one_trade_per_entry() -> None:
         trade_id="1175949444",
         price="47588.66",
         size="0.00186909",
-        side="sell",
+        taker_side="buy",
         exchange_ts=1796739412830640000,
         recv_ts=RECEIVED_AT,
     )

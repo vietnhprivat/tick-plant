@@ -20,6 +20,6 @@ class Trade:
     trade_id: str
     price: str
     size: str
-    side: str
+    taker_side: str
     exchange_ts: int
     recv_ts: int
