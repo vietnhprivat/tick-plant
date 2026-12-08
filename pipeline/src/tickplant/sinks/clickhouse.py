@@ -9,21 +9,24 @@ import clickhouse_connect
 from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
 
-from tickplant.models import Quote, Trade
+from tickplant.models import Bar, Quote, Record, Spread, Trade
 
 logger = logging.getLogger(__name__)
 
-TABLES: dict[type[Quote | Trade], str] = {Quote: "quotes", Trade: "trades"}
+TABLES: dict[type[Record], str] = {
+    Quote: "quotes",
+    Trade: "trades",
+    Bar: "bars_1m",
+    Spread: "spreads_1m",
+}
 
 
-def to_row(model: type[Quote | Trade], value: bytes) -> tuple:
+def to_row(model: type[Record], value: bytes) -> tuple:
     data = json.loads(value)
     return astuple(model(**{field.name: data[field.name] for field in fields(model)}))
 
 
-def flush(
-    client: Client, consumer: Consumer, buffers: dict[type[Quote | Trade], list[tuple]]
-) -> None:
+def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[tuple]]) -> None:
     counts = []
     for model, rows in buffers.items():
         if not rows:
@@ -44,9 +47,11 @@ def main() -> None:
     )
     batch_size = int(os.environ.get("SINK_BATCH_SIZE", "1000"))
     flush_seconds = float(os.environ.get("SINK_FLUSH_SECONDS", "1"))
-    models: dict[str, type[Quote | Trade]] = {
+    models: dict[str, type[Record]] = {
         os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"): Quote,
         os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"): Trade,
+        "derived.bars.1m": Bar,
+        "derived.spreads.1m": Spread,
     }
 
     client = clickhouse_connect.get_client(
@@ -66,7 +71,7 @@ def main() -> None:
     )
     consumer.subscribe(list(models))
 
-    buffers: dict[type[Quote | Trade], list[tuple]] = {model: [] for model in TABLES}
+    buffers: dict[type[Record], list[tuple]] = {model: [] for model in TABLES}
     pending = 0
     next_flush = time.monotonic() + flush_seconds
     try:

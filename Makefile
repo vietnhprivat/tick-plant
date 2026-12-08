@@ -1,6 +1,7 @@
 BASE ?= origin/main
+export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up down reset logs topics producer consumer sink clickhouse gaps migrate check-migrations
+.PHONY: help sync test fmt lint up down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -46,6 +47,9 @@ clickhouse:
 
 gaps:
 	docker compose exec -T clickhouse clickhouse-client --user tickplant --password tickplant --format PrettyCompact < infra/clickhouse/queries/trade_gaps.sql
+
+check-bars:
+	docker compose exec -T clickhouse clickhouse-client --user tickplant --password tickplant --format PrettyCompact < infra/clickhouse/queries/check_bars.sql
 
 migrate:
 	docker compose run --rm clickhouse-migrate
