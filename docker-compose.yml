@@ -97,11 +97,10 @@ services:
     restart: "no"
 
   producer:
-    build:
-      context: .
-      target: producer
-    image: tick-plant-producer
+    build: .
+    image: tick-plant
     container_name: producer
+    command: ["python", "-m", "tickplant.producer.main"]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
@@ -114,11 +113,9 @@ services:
     restart: unless-stopped
 
   sink:
-    build:
-      context: .
-      target: sink
-    image: tick-plant-sink
+    image: tick-plant
     container_name: sink
+    command: ["python", "-m", "tickplant.sinks.clickhouse"]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
