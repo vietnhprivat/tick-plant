@@ -94,7 +94,7 @@ def render() -> None:
         "Symbol", data.model_symbols() or data.lake_symbols("features_10s")
     )
     period = controls[1].date_input("Dates (UTC)", value=(latest, latest), max_value=today)
-    threshold_bps = controls[2].number_input("Threshold (bps)", 0.0, 100.0, 5.0, 0.5)
+    threshold_bps = controls[2].number_input("Threshold (bps)", 0.0, 100.0, 2.0, 0.5)
     model_date = controls[3].selectbox(
         "Replay model",
         [None, *data.model_dates([symbol] if symbol else [])],

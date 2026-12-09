@@ -113,7 +113,7 @@ def render() -> None:
         format_func=model_label,
         disabled=signal != RIDGE,
     )
-    threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 5.0, 0.5)
+    threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 2.0, 0.5)
     latency_ms = bottom[2].number_input("Latency (ms)", 0, 60_000, 0, 50)
     fees = bottom[3].toggle("Coinbase taker fee (0.6%)")
     if len(period) != 2 or not symbols:
