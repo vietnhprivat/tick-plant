@@ -252,9 +252,9 @@ def main() -> None:
                 FILLS.labels(fill.strategy, fill.signal, fill.symbol).inc()
                 POSITION.labels(fill.strategy, fill.signal, fill.symbol).set(fill.position_after)
             producer.poll(0)
-    finally:
         if consumed:
             commit(producer, consumer)
+    finally:
         consumer.close()
 
 
