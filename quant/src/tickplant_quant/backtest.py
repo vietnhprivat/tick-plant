@@ -222,7 +222,7 @@ def run_backtest(
     end_date: datetime.date,
     symbols: list[str],
     signal_source: SignalSource = placeholder_mean_reversion_signal,
-    threshold: float = 0.0005,
+    threshold: float = 0.0002,
     fees: bool = False,
     trades: bool = False,
     latency_ns: int = 0,
@@ -282,7 +282,7 @@ def main() -> None:
     parser.add_argument("--start", type=datetime.date.fromisoformat, required=True)
     parser.add_argument("--end", type=datetime.date.fromisoformat, required=True)
     parser.add_argument("--symbols", nargs="+", default=["BTC-USD", "ETH-USD"])
-    parser.add_argument("--threshold", type=float, default=0.0005)
+    parser.add_argument("--threshold", type=float, default=0.0002)
     parser.add_argument("--fees", action="store_true")
     parser.add_argument("--trades", action="store_true")
     parser.add_argument("--latency-ns", type=int, default=0)
