@@ -134,6 +134,21 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     restart: unless-stopped
 
+  signals:
+    image: tick-plant
+    container_name: signals
+    command: ["python", "-m", "tickplant.signals.main"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      MODELS_ROOT: /models
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/models:/models:ro
+    restart: unless-stopped
+
   flink-jobmanager:
     build: flink
     image: tick-plant-flink

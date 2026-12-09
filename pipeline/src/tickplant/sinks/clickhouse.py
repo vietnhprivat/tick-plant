@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import signal
@@ -10,7 +9,7 @@ from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
 from prometheus_client import Counter, Histogram, start_http_server
 
-from tickplant.models import Bar, Feature, Quote, Record, Spread, Trade
+from tickplant.models import Bar, Feature, Quote, Record, Signal, Spread, Trade, from_json
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +25,12 @@ TABLES: dict[type[Record], str] = {
     Bar: "bars_1m",
     Spread: "spreads_1m",
     Feature: "features_10s",
+    Signal: "signals_10s",
 }
 
 
 def to_row(model: type[Record], value: bytes) -> tuple:
-    data = json.loads(value)
-    return astuple(model(**{field.name: data[field.name] for field in fields(model)}))
+    return astuple(from_json(model, value))
 
 
 def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[tuple]]) -> None:
@@ -64,6 +63,7 @@ def main() -> None:
         "derived.bars.1m": Bar,
         "derived.spreads.1m": Spread,
         "derived.features.10s": Feature,
+        "derived.signals.10s": Signal,
     }
 
     client = clickhouse_connect.get_client(
