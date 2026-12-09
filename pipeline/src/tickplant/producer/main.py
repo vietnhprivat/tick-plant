@@ -97,6 +97,11 @@ async def run() -> None:
         Quote: os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"),
         Trade: os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"),
     }
+    for symbol in symbols:
+        MISSED_TRADES.labels(symbol)
+    for topic in topics.values():
+        MESSAGES_PRODUCED.labels(topic)
+        DELIVERY_ERRORS.labels(topic)
     bootstrap_servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     producer = Producer(
         {

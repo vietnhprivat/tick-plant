@@ -210,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (consumergroup) (kafka_consumergroup_lag{consumergroup=~\"clickhouse-sink|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
+          "expr": "sum by (consumergroup) (kafka_consumergroup_lag_sum{consumergroup=~\"clickhouse-sink|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
           "legendFormat": "{{consumergroup}}",
           "refId": "A"
         }
@@ -315,7 +315,7 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "ClickHouse inserted rows/s and queries/s",
+      "title": "ClickHouse rows inserted/s (incl. system log tables) and queries/s",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

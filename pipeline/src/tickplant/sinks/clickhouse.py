@@ -19,7 +19,6 @@ MESSAGES_SKIPPED = Counter(
     "tickplant_sink_messages_skipped_total", "Messages skipped as unparseable", ["topic"]
 )
 INSERT_SECONDS = Histogram("tickplant_sink_insert_seconds", "ClickHouse insert duration", ["table"])
-FLUSHES = Counter("tickplant_sink_flushes_total", "Buffer flushes")
 
 TABLES: dict[type[Record], str] = {
     Quote: "quotes",
@@ -47,7 +46,6 @@ def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[t
         counts.append(f"{len(rows)} {TABLES[model]}")
         rows.clear()
     consumer.commit(asynchronous=False)
-    FLUSHES.inc()
     logger.info("inserted %s", ", ".join(counts))
 
 
@@ -85,6 +83,10 @@ def main() -> None:
     )
     consumer.subscribe(list(models))
 
+    for topic in models:
+        MESSAGES_SKIPPED.labels(topic)
+    for table in TABLES.values():
+        ROWS_INSERTED.labels(table)
     buffers: dict[type[Record], list[tuple]] = {model: [] for model in TABLES}
     pending = 0
     next_flush = time.monotonic() + flush_seconds
