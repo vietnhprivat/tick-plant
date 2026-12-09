@@ -1,0 +1,14 @@
+[project]
+name = "tickplant-quant"
+version = "0.1.0"
+description = "NautilusTrader backtests over the Parquet lake"
+requires-python = ">=3.13"
+dependencies = [
+    "nautilus-trader>=1.231.0",
+    "numpy>=2.5.5",
+    "polars>=1.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.16,<0.13.0"]
+build-backend = "uv_build"
