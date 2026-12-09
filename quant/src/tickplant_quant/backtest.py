@@ -291,6 +291,8 @@ def main() -> None:
     parser.add_argument("--model-date", type=datetime.date.fromisoformat)
     parser.add_argument("--placeholder", action="store_true")
     arguments = parser.parse_args()
+    if arguments.placeholder and arguments.model_date:
+        parser.error("--model-date does not apply to --placeholder")
     signal_source = model_signal_source(arguments.model_date)
     if arguments.placeholder:
         signal_source = placeholder_mean_reversion_signal
