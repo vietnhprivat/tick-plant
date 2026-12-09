@@ -43,10 +43,13 @@ uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [-
 ```
 
 Signals come from the ridge model (`model_signal_source`): lake `features_10s` rows predicted
-with the given model, or by default with the newest model trained before each row's date, as
-the live signal service does. Each signal is stamped at window_start + 15 s: the 10 s window
-plus the 5 s the Flink watermark holds it, so backtest and live timing match. `--placeholder`
-uses the 1 minute mean reversion placeholder instead.
+with the given model, or by default with the model in effect, as the live signal service
+does: model D - 1 from D 01:00 UTC, model D - 2 before that. Each signal is stamped at
+window_start + 20 s, which covers the p99 of the live emission lag. The backtest fills at the
+first trade at or after that time, at the trade's price; the paper trader also waits for the
+signal's emission and skips signals replayed after an outage. The training label starts there
+too. The shared rules live in `tickplant.timing`. `--placeholder` uses the
+1 minute mean reversion placeholder instead.
 
 `run_backtest` in `tickplant_quant.backtest` returns fills, positions, an equity curve and
 summary stats. Paths come from environment variables; relative values resolve against the

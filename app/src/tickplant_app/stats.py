@@ -2,9 +2,9 @@ import datetime
 import math
 
 import polars as pl
+from tickplant.timing import tradable_returns
 
 Z_95 = 1.96
-HORIZON = "-60s"
 HOLD = datetime.timedelta(seconds=60)
 DECILES = 10
 MINIMUM_TRADES_FOR_CI = 30
@@ -78,19 +78,14 @@ def trade_summary(returns: pl.Series) -> dict[str, float | int]:
 
 
 def with_realized_returns(predictions: pl.DataFrame, mids: pl.DataFrame) -> pl.DataFrame:
-    """Join predictions with the realized mid return over the next 60 s, the training label.
-
-    The label is mid(window_start + 60 s) / mid(window_start) - 1, found by an exact join on
-    window_start + 60 s, so predictions whose future window is missing are dropped.
+    """Join predictions with the training label, tickplant.timing.tradable_returns: the mid
+    return over the 60 s after the signal is tradable. Predictions without a label are dropped.
     """
-    current = mids.filter(pl.col("mid") > 0).select("window_start", "mid")
-    future = current.select(
-        window_start=pl.col("window_start").dt.offset_by(HORIZON), future_mid="mid"
-    )
-    labels = current.join(future, on="window_start").select(
-        "window_start", realized_return=pl.col("future_mid") / pl.col("mid") - 1
-    )
-    return predictions.join(labels, on="window_start").sort("window_start")
+    window_starts = mids["window_start"].dt.epoch("ns").to_list()
+    labels = tradable_returns(window_starts, mids["mid"].cast(pl.Float64).to_list())
+    labeled = mids.select("window_start", realized_return=pl.Series(labels, dtype=pl.Float64))
+    labeled = labeled.filter(pl.col("realized_return").is_not_nan())
+    return predictions.join(labeled, on="window_start").sort("window_start")
 
 
 def threshold_trade_returns(frame: pl.DataFrame, threshold: float) -> pl.Series:

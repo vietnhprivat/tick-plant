@@ -75,9 +75,9 @@ def test_trade_summary_counts_wins_over_decided_trades_and_needs_30_for_a_ci() -
     assert not math.isnan(trade_summary(pl.Series([0.01, 0.02] * 15))["ci_low"])
 
 
-def test_realized_return_is_the_mid_60_seconds_later_by_exact_join() -> None:
-    times = windows(8)
-    mids = pl.DataFrame({"window_start": times, "mid": [100.0, 0, 0, 0, 0, 0, 101.0, 0]})
+def test_realized_return_is_the_training_label_from_the_signal_delay_on() -> None:
+    times = windows(9)
+    mids = pl.DataFrame({"window_start": times, "mid": [1.0, 100.0, 0, 0, 0, 0, 0, 101.0, 0]})
     mids = mids.filter(pl.col("mid") > 0)
     predictions = pl.DataFrame({"window_start": times[:2], "predicted_return": [0.1, 0.2]})
 

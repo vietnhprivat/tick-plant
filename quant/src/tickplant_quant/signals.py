@@ -6,16 +6,19 @@ from nautilus_trader.core.data import Data
 from nautilus_trader.model.custom import customdataclass
 from nautilus_trader.model.data import CustomData, DataType
 from nautilus_trader.model.identifiers import ClientId, InstrumentId
-from tickplant.model import Model, latest_model, load_model, predict
+from tickplant.model import Model, load_model, model_cutoff, model_in_effect, predict
+from tickplant.timing import SIGNAL_DELAY
 
 from tickplant_quant.lake import models_root, read_days
 
 SIGNAL_CLIENT_ID = ClientId("SIGNALS")
 SIGNAL_INTERVAL = "10s"
 LOOKBACK = "-1m"
-SIGNAL_DELAY = "15s"
 SIGNAL_SCHEMA = {"ts": pl.Datetime("ns", "UTC"), "predicted_return": pl.Float64}
 PREDICTION_SCHEMA = {"window_start": pl.Datetime("ns", "UTC"), "predicted_return": pl.Float64}
+SIGNAL_LEAD_NS = 1_000_000_000
+"""Signals reach the strategy this long before their ts, so a trade received early through
+clock skew still comes after its signal; the strategy trades on ts, so nothing leaks."""
 
 
 class SignalSource(Protocol):
@@ -27,7 +30,7 @@ class SignalSource(Protocol):
         Columns: ts (datetime[ns, UTC]) and predicted_return (float). Each ts is when the
         signal becomes available and must be >= the recv_ts of every input it used. Flink
         features are stamped by exchange-time windows, so a model source stamps its signal at
-        window_start + 10 s plus a safety lag, or at the feature row's arrival time.
+        window_start + SIGNAL_DELAY, when the live signal service has emitted it.
         """
         ...
 
@@ -70,9 +73,9 @@ def placeholder_mean_reversion_signal(
     return frame.drop_nulls().sort("ts")
 
 
-def model_for(symbol: str, day: datetime.date, model_date: datetime.date | None) -> Model | None:
+def model_for(symbol: str, at: datetime.datetime, model_date: datetime.date | None) -> Model | None:
     if model_date is None:
-        return latest_model(models_root(), symbol, day)
+        return model_in_effect(models_root(), symbol, at)
     path = models_root() / f"symbol={symbol}" / f"date={model_date.isoformat()}" / "model.json"
     if not path.exists():
         raise LookupError(f"No {symbol} model trained on {model_date} under {models_root()}")
@@ -82,16 +85,17 @@ def model_for(symbol: str, day: datetime.date, model_date: datetime.date | None)
 def model_predictions(
     features: pl.DataFrame, symbol: str, model_date: datetime.date | None
 ) -> pl.DataFrame:
-    """Predict each features_10s row with model_date's model, or when None with the newest
-    model trained before the row's UTC date, the rule the live signal service uses. Rows the
+    """Predict each features_10s row with model_date's model, or when None with the model in
+    effect at window_start + SIGNAL_DELAY, the rule the live signal service uses. Rows the
     model cannot predict (a null or non-finite feature) are dropped."""
     models: dict[datetime.date, Model | None] = {}
     rows = []
     for values in features.sort("window_start").iter_rows(named=True):
-        day = values["window_start"].date()
-        if day not in models:
-            models[day] = model_for(symbol, day, model_date)
-        model = models[day]
+        at = values["window_start"] + SIGNAL_DELAY
+        cutoff = model_cutoff(at)
+        if cutoff not in models:
+            models[cutoff] = model_for(symbol, at, model_date)
+        model = models[cutoff]
         if model is None:
             continue
         predicted_return = predict(model, values)
@@ -102,13 +106,13 @@ def model_predictions(
 
 
 def model_signal_source(model_date: datetime.date | None) -> SignalSource:
-    """Ridge model signals from the lake's features_10s, stamped at window_start + 15 s.
+    """Ridge model signals from the lake's features_10s, stamped at window_start + SIGNAL_DELAY.
 
     A feature row covers [window_start, window_start + 10 s), and live the Flink watermark
-    holds the window until 5 s after its end before the row reaches the signal service. The
-    extra 5 s gives the backtest the same timing as the live path, and keeps every signal at or
-    after the recv_ts of the quotes and trades behind it. Day D's first signals come from
-    windows that started on D - 1, so that day is read too.
+    holds the window until 5 s after its end before the signal service predicts it.
+    SIGNAL_DELAY covers the measured p99 of that emission lag, which is also when the paper
+    trader may fill, and keeps every signal after the recv_ts of the quotes and trades behind
+    it. Day D's first signals come from windows that started on D - 1, so that day is read too.
     """
 
     def source(symbol: str, start_date: datetime.date, end_date: datetime.date) -> pl.DataFrame:
@@ -123,7 +127,7 @@ def model_signal_source(model_date: datetime.date | None) -> SignalSource:
         )
         predictions = model_predictions(features, symbol, model_date)
         signals = predictions.select(
-            ts=pl.col("window_start").dt.offset_by(SIGNAL_DELAY),
+            ts=pl.col("window_start") + SIGNAL_DELAY,
             predicted_return="predicted_return",
         )
         return signals.filter(pl.col("ts") >= start, pl.col("ts") < end)
@@ -131,16 +135,14 @@ def model_signal_source(model_date: datetime.date | None) -> SignalSource:
     return source
 
 
-def to_signals(
-    frame: pl.DataFrame, instrument_id: InstrumentId, latency_ns: int = 0
-) -> list[CustomData]:
+def to_signals(frame: pl.DataFrame, instrument_id: InstrumentId) -> list[CustomData]:
     data_type = DataType(Signal)
     signals = []
     rows = frame.select(pl.col("ts").dt.epoch("ns"), "predicted_return").iter_rows()
     for timestamp, predicted_return in rows:
         signal = Signal(
             ts_event=timestamp,
-            ts_init=timestamp + latency_ns,
+            ts_init=timestamp - SIGNAL_LEAD_NS,
             instrument_id=instrument_id,
             predicted_return=predicted_return,
         )

@@ -2,7 +2,7 @@ import datetime
 import math
 
 BASIS_POINT = 1e-4
-NEWEST = "Newest before each day"
+NEWEST = "Model in effect"
 
 
 def to_float(value: float | int | None) -> float:

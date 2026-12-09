@@ -3,6 +3,7 @@ import threading
 
 import polars as pl
 import streamlit as st
+from tickplant.timing import COINBASE_TAKER_FEE, DEFAULT_THRESHOLD
 from tickplant_quant.backtest import BacktestResult, run_backtest
 from tickplant_quant.signals import model_signal_source, placeholder_mean_reversion_signal
 
@@ -21,7 +22,6 @@ def backtest(
     model_date: datetime.date | None,
     threshold_bps: float,
     fees: bool,
-    latency_ms: int,
 ) -> BacktestResult:
     signal_source = model_signal_source(model_date)
     if signal == PLACEHOLDER:
@@ -33,7 +33,6 @@ def backtest(
         signal_source=signal_source,
         threshold=threshold_bps * BASIS_POINT,
         fees=fees,
-        latency_ns=latency_ms * 1_000_000,
     )
 
 
@@ -83,12 +82,11 @@ def describe(
     model_date: datetime.date | None,
     threshold_bps: float,
     fees: bool,
-    latency_ms: int,
 ) -> str:
     model = f" ({model_label(model_date)})" if signal == RIDGE else ""
     return (
         f"{period[0]} to {period[1]}, {', '.join(symbols)}, {signal}{model}, threshold "
-        f"{threshold_bps:g} bps, fees {'on' if fees else 'off'}, latency {latency_ms} ms"
+        f"{threshold_bps:g} bps, fees {'on' if fees else 'off'}"
     )
 
 
@@ -106,16 +104,17 @@ def render() -> None:
     )
     symbols = top[1].multiselect("Symbols", available_symbols, default=available_symbols)
     signal = top[2].selectbox("Signal", [RIDGE, PLACEHOLDER])
-    bottom = st.columns(4)
+    bottom = st.columns(3)
     model_date = bottom[0].selectbox(
         "Model",
         [None, *data.model_dates(symbols)],
         format_func=model_label,
         disabled=signal != RIDGE,
     )
-    threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 2.0, 0.5)
-    latency_ms = bottom[2].number_input("Latency (ms)", 0, 60_000, 0, 50)
-    fees = bottom[3].toggle("Coinbase taker fee (0.6%)")
+    threshold_bps = bottom[1].number_input(
+        "Threshold (bps)", 0.0, 100.0, DEFAULT_THRESHOLD / BASIS_POINT, 0.5
+    )
+    fees = bottom[2].toggle(f"Coinbase taker fee ({COINBASE_TAKER_FEE:.1%})")
     if len(period) != 2 or not symbols:
         st.info("Pick a start and end date and at least one symbol.")
         return
@@ -125,7 +124,7 @@ def render() -> None:
             st.warning(message)
 
     if st.button("Run backtest", type="primary"):
-        parameters = (dates, symbols, signal, model_date, threshold_bps, fees, latency_ms)
+        parameters = (dates, symbols, signal, model_date, threshold_bps, fees)
         with st.spinner("Building the catalog and running NautilusTrader"), backtest_lock():
             try:
                 result = backtest(*parameters)

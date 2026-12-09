@@ -1,17 +1,7 @@
 from decimal import Decimal
 
 import pytest
-from tickplant_quant.strategy import position_direction, target_direction, target_quantity
-
-
-@pytest.mark.parametrize(
-    ("predicted_return", "direction"),
-    [(0.0011, 1), (0.001, 0), (0.0, 0), (-0.001, 0), (-0.0011, -1)],
-)
-def test_target_direction_goes_long_or_short_beyond_threshold(
-    predicted_return: float, direction: int
-) -> None:
-    assert target_direction(predicted_return, 0.001) == direction
+from tickplant_quant.strategy import position_direction, target_quantity
 
 
 @pytest.mark.parametrize(

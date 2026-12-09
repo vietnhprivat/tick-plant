@@ -1,8 +1,9 @@
 import polars as pl
 import streamlit as st
+from tickplant.timing import COINBASE_TAKER_FEE
 
 from tickplant_app import charts, data
-from tickplant_app.pnl import COINBASE_TAKER_FEE, equity_curve, position_ledger, with_total
+from tickplant_app.pnl import equity_curve, position_ledger, with_total
 
 LATEST_FILLS = 50
 
@@ -23,10 +24,10 @@ def render() -> None:
     books = fills.select("strategy", "signal").unique().sort("strategy", "signal").rows()
     controls = st.columns([2, 1])
     book = controls[0].selectbox("Strategy / signal", books, format_func=" / ".join)
-    fees = controls[1].toggle("Coinbase taker fee (0.6%)")
+    fees = controls[1].toggle(f"Coinbase taker fee ({COINBASE_TAKER_FEE:.1%})")
     fills = fills.filter(pl.col("strategy") == book[0], pl.col("signal") == book[1])
 
-    ledger = position_ledger(fills, COINBASE_TAKER_FEE if fees else 0.0)
+    ledger = position_ledger(fills, float(COINBASE_TAKER_FEE) if fees else 0.0)
     symbols = fills["symbol"].unique().sort().to_list()
     curve = equity_curve(ledger, data.marks(symbols, fills["fill_ts"][0]))
     if curve.is_empty():

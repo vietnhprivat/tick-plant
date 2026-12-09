@@ -2,6 +2,7 @@ import datetime
 
 import polars as pl
 import streamlit as st
+from tickplant.timing import DEFAULT_THRESHOLD, SIGNAL_DELAY
 
 from tickplant_app import charts, data
 from tickplant_app.display import BASIS_POINT, bps, interval, model_label, number
@@ -34,8 +35,8 @@ def predictions_and_mids(
 
 def show_signal_quality(frame: pl.DataFrame) -> None:
     st.caption(
-        "Realized return: mid(window_start + 60 s) / mid(window_start) - 1, the training label, "
-        "joined exactly on window_start + 60 s."
+        f"Realized return: the mid return over the 60 s from window_start + "
+        f"{SIGNAL_DELAY.seconds} s, when the signal is tradable, the training label."
     )
     predicted = frame["predicted_return"]
     realized = frame["realized_return"]
@@ -94,7 +95,9 @@ def render() -> None:
         "Symbol", data.model_symbols() or data.lake_symbols("features_10s")
     )
     period = controls[1].date_input("Dates (UTC)", value=(latest, latest), max_value=today)
-    threshold_bps = controls[2].number_input("Threshold (bps)", 0.0, 100.0, 2.0, 0.5)
+    threshold_bps = controls[2].number_input(
+        "Threshold (bps)", 0.0, 100.0, DEFAULT_THRESHOLD / BASIS_POINT, 0.5
+    )
     model_date = controls[3].selectbox(
         "Replay model",
         [None, *data.model_dates([symbol] if symbol else [])],

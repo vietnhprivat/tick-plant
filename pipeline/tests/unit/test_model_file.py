@@ -1,10 +1,10 @@
 import json
 import math
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from tickplant.model import Model, latest_model, load_model, predict
+from tickplant.model import Model, load_model, model_cutoff, model_in_effect, predict
 
 
 def model_json(symbol: str, trained_on: str) -> dict:
@@ -74,15 +74,37 @@ def test_load_model_rejects_invalid_models(tmp_path: Path, changes: dict, messag
         load_model(path)
 
 
-def test_latest_model_picks_newest_strictly_before_the_day(tmp_path: Path) -> None:
-    for trained_on in ["2026-12-06", "2026-12-07", "2026-12-08"]:
-        write_model(tmp_path, "BTC-USD", trained_on)
-    write_model(tmp_path, "ETH-USD", "2026-12-08")
+@pytest.mark.parametrize(
+    ("at", "trained_on"),
+    [
+        (datetime(2026, 12, 9, 0, 59, 59, tzinfo=UTC), date(2026, 12, 7)),
+        (datetime(2026, 12, 9, 1, 0, tzinfo=UTC), date(2026, 12, 8)),
+        (datetime(2026, 12, 10, 0, 30, tzinfo=UTC), date(2026, 12, 8)),
+        (datetime(2026, 12, 12, 9, 0, tzinfo=UTC), date(2026, 12, 8)),
+    ],
+)
+def test_model_d_minus_1_is_in_effect_from_one_in_the_morning(
+    tmp_path: Path, at: datetime, trained_on: date
+) -> None:
+    for day in ["2026-12-06", "2026-12-07", "2026-12-08"]:
+        write_model(tmp_path, "BTC-USD", day)
+    write_model(tmp_path, "ETH-USD", "2026-12-09")
 
-    model = latest_model(tmp_path, "BTC-USD", date(2026, 12, 8))
+    model = model_in_effect(tmp_path, "BTC-USD", at)
 
     assert isinstance(model, Model)
-    assert model.trained_on == date(2026, 12, 7)
     assert model.symbol == "BTC-USD"
-    assert latest_model(tmp_path, "BTC-USD", date(2026, 12, 6)) is None
-    assert latest_model(tmp_path, "SOL-USD", date(2026, 12, 9)) is None
+    assert model.trained_on == trained_on
+
+
+def test_no_model_in_effect_before_the_first_one_or_for_another_symbol(tmp_path: Path) -> None:
+    write_model(tmp_path, "BTC-USD", "2026-12-08")
+
+    assert model_in_effect(tmp_path, "BTC-USD", datetime(2026, 12, 9, 0, 30, tzinfo=UTC)) is None
+    assert model_in_effect(tmp_path, "SOL-USD", datetime(2026, 12, 12, tzinfo=UTC)) is None
+    assert model_cutoff(datetime(2026, 12, 9, 2, tzinfo=UTC)) == date(2026, 12, 8)
+
+
+def test_model_cutoff_rejects_a_naive_time() -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        model_cutoff(datetime.fromisoformat("2026-12-09T02:00"))

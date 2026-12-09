@@ -1,12 +1,12 @@
 import json
 from dataclasses import asdict, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from tickplant.model import Model
 from tickplant.models import Feature, Signal
-from tickplant.signals.main import ModelCache, SkippedRow, to_signal, utc_date
+from tickplant.signals.main import ModelCache, SkippedRow, signal_time, to_signal
 
 MODEL = Model(
     venue="coinbase",
@@ -85,19 +85,34 @@ def test_to_signal_skips_rows_without_a_usable_prediction(
 def test_model_cache_keeps_the_previous_model_when_a_new_file_is_broken(tmp_path: Path) -> None:
     write_model(tmp_path, "2026-12-07")
     cache = ModelCache(tmp_path)
-    assert cache.get("BTC-USD", date(2026, 12, 9)) is not None
+    at = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    assert cache.get("BTC-USD", at) is not None
 
     broken = tmp_path / "symbol=BTC-USD" / "date=2026-12-08"
     broken.mkdir()
     (broken / "model.json").write_text("{")
-    cache.entries[("BTC-USD", date(2026, 12, 9))].expires = 0
+    cache.entries[("BTC-USD", date(2026, 12, 8))].expires = 0
 
-    model = cache.get("BTC-USD", date(2026, 12, 9))
+    model = cache.get("BTC-USD", at)
 
     assert model is not None
     assert model.trained_on == date(2026, 12, 7)
 
 
-def test_utc_date_uses_the_window_start_day() -> None:
-    assert utc_date(1796774400000000000) == date(2026, 12, 9)
-    assert utc_date(1796774399999999999) == date(2026, 12, 8)
+def test_model_cache_switches_to_the_next_model_at_one_in_the_morning(tmp_path: Path) -> None:
+    write_model(tmp_path, "2026-12-07")
+    write_model(tmp_path, "2026-12-08")
+    cache = ModelCache(tmp_path)
+
+    before = cache.get("BTC-USD", datetime(2026, 12, 9, 0, 59, tzinfo=UTC))
+    after = cache.get("BTC-USD", datetime(2026, 12, 9, 1, 0, tzinfo=UTC))
+
+    assert before is not None
+    assert before.trained_on == date(2026, 12, 7)
+    assert after is not None
+    assert after.trained_on == date(2026, 12, 8)
+
+
+def test_signal_time_is_window_start_plus_the_signal_delay() -> None:
+    assert signal_time(1796774400000000000) == datetime(2026, 12, 9, 0, 0, 20, tzinfo=UTC)
+    assert signal_time(1796777980000000000) == datetime(2026, 12, 9, 1, 0, tzinfo=UTC)

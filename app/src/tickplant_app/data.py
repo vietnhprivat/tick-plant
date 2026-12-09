@@ -7,7 +7,7 @@ import clickhouse_connect
 import polars as pl
 import streamlit as st
 from clickhouse_connect.driver.client import Client
-from tickplant.model import Model, load_model
+from tickplant.model import Model, load_model, model_cutoff
 from tickplant.signals.main import SIGNAL_NAME
 from tickplant_quant.lake import VENUE, days, lake_root, models_root, read_days
 from tickplant_quant.signals import PREDICTION_SCHEMA, model_predictions
@@ -190,17 +190,18 @@ def models_version(symbol: str) -> float:
 def missing_models(
     symbols: list[str], start_date: datetime.date, end_date: datetime.date
 ) -> list[str]:
-    """Days the newest-before-each-day rule has no model for, one message per symbol."""
+    """Days that start without a model in effect, one message per symbol."""
     messages = []
     for symbol in symbols:
         dates = model_dates([symbol])
         uncovered = []
         for day in days(start_date, end_date):
-            if dates and dates[-1] < day:
+            day_start = datetime.datetime.combine(day, datetime.time(), datetime.UTC)
+            if dates and dates[-1] <= model_cutoff(day_start):
                 continue
             uncovered.append(day.isoformat())
         if uncovered:
-            messages.append(f"{symbol}: no model trained before {', '.join(uncovered)}")
+            messages.append(f"{symbol}: no model in effect at the start of {', '.join(uncovered)}")
     return messages
 
 

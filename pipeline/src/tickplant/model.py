@@ -2,11 +2,12 @@ import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from tickplant.models import Feature
+from tickplant.timing import MODEL_AVAILABLE_AFTER
 
 FEATURE_NAMES = {feature_field.name for feature_field in fields(Feature)}
 TRANSFORMS: dict[str, Callable[[float], float]] = {"log1p": math.log1p}
@@ -46,12 +47,25 @@ def load_model(path: Path) -> Model:
     return model
 
 
-def latest_model(models_root: Path, symbol: str, before: date) -> Model | None:
+def model_cutoff(at: datetime) -> date:
+    """Newest trained_on date in effect at the UTC time `at`: D - 1 from D 01:00, else D - 2."""
+    if at.tzinfo is None:
+        raise ValueError(f"model_cutoff needs a timezone-aware time, got {at}")
+    return (at.astimezone(UTC) - MODEL_AVAILABLE_AFTER).date() - timedelta(days=1)
+
+
+def model_in_effect(models_root: Path, symbol: str, at: datetime) -> Model | None:
+    """The newest model trained on or before model_cutoff(at).
+
+    A replay sees every model file that exists now, while the live service only sees those
+    written by then; the two differ only when training finished after MODEL_AVAILABLE_AFTER.
+    """
+    cutoff = model_cutoff(at)
     symbol_root = models_root / f"symbol={symbol}"
     newest: date | None = None
     for path in symbol_root.glob("date=*/model.json"):
         trained_on = date.fromisoformat(path.parent.name.removeprefix("date="))
-        if trained_on >= before:
+        if trained_on > cutoff:
             continue
         if newest is None or trained_on > newest:
             newest = trained_on
