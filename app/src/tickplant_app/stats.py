@@ -1,19 +1,30 @@
+import datetime
 import math
 
 import polars as pl
 
 Z_95 = 1.96
 HORIZON = "-60s"
+HOLD = datetime.timedelta(seconds=60)
 DECILES = 10
+MINIMUM_TRADES_FOR_CI = 30
 
 
-def mean_confidence_interval(values: pl.Series) -> tuple[float, float]:
-    """Normal-approximation 95% confidence interval of the mean."""
-    if values.len() < 2:
-        return math.nan, math.nan
+def mean_confidence_interval(
+    values: pl.Series, minimum: int = 2
+) -> tuple[float, float, float, float]:
+    """Mean, sample standard deviation and the normal-approximation 95% CI of the mean.
+
+    The CI is NaN with fewer than minimum values.
+    """
     array = values.to_numpy()
-    margin = Z_95 * float(array.std(ddof=1)) / math.sqrt(len(array))
-    return float(array.mean()) - margin, float(array.mean()) + margin
+    count = len(array)
+    mean = float(array.mean()) if count else math.nan
+    deviation = float(array.std(ddof=1)) if count > 1 else math.nan
+    if count < max(minimum, 2):
+        return mean, deviation, math.nan, math.nan
+    margin = Z_95 * deviation / math.sqrt(count)
+    return mean, deviation, mean - margin, mean + margin
 
 
 def sharpe_ratio(values: pl.Series, periods_per_year: float = 1.0) -> float:
@@ -49,15 +60,16 @@ def sign_hit_rate(predicted: pl.Series, realized: pl.Series) -> float:
 
 
 def trade_summary(returns: pl.Series) -> dict[str, float | int]:
+    """Trade count, mean, std, 95% CI of the mean (from 30 trades, as in the backtest), hit
+    rate over winning and losing trades, and the per-trade Sharpe."""
     array = returns.to_numpy()
-    count = len(array)
     wins = int((array > 0).sum())
     losses = int((array < 0).sum())
-    ci_low, ci_high = mean_confidence_interval(returns)
+    mean, deviation, ci_low, ci_high = mean_confidence_interval(returns, MINIMUM_TRADES_FOR_CI)
     return {
-        "trades": count,
-        "mean": float(array.mean()) if count else math.nan,
-        "std": float(array.std(ddof=1)) if count > 1 else math.nan,
+        "trades": len(array),
+        "mean": mean,
+        "std": deviation,
         "ci_low": ci_low,
         "ci_high": ci_high,
         "hit_rate": wins / (wins + losses) if wins + losses else math.nan,
@@ -82,10 +94,21 @@ def with_realized_returns(predictions: pl.DataFrame, mids: pl.DataFrame) -> pl.D
 
 
 def threshold_trade_returns(frame: pl.DataFrame, threshold: float) -> pl.Series:
-    """Returns of 60 s trades in the predicted direction, one per signal beyond the threshold."""
-    trades = frame.filter(pl.col("predicted_return").abs() > threshold)
-    returns = trades.select(pl.col("predicted_return").sign() * pl.col("realized_return"))
-    return returns.to_series().alias("trade_return")
+    """Returns of non-overlapping 60 s trades in the predicted direction for one symbol.
+
+    A signal beyond the threshold opens a trade only once the previous one has closed, at
+    window_start >= the previous entry + 60 s, so the returns are independent windows.
+    """
+    signals = frame.filter(pl.col("predicted_return").abs() > threshold).sort("window_start")
+    rows = signals.select("window_start", "predicted_return", "realized_return").iter_rows()
+    returns = []
+    next_entry: datetime.datetime | None = None
+    for window_start, predicted_return, realized_return in rows:
+        if next_entry is not None and window_start < next_entry:
+            continue
+        returns.append(realized_return if predicted_return > 0 else -realized_return)
+        next_entry = window_start + HOLD
+    return pl.Series("trade_return", returns, dtype=pl.Float64)
 
 
 def decile_returns(frame: pl.DataFrame) -> pl.DataFrame:

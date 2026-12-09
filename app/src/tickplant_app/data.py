@@ -9,7 +9,7 @@ import streamlit as st
 from clickhouse_connect.driver.client import Client
 from tickplant.model import Model, load_model
 from tickplant.signals.main import SIGNAL_NAME
-from tickplant_quant.lake import VENUE, lake_root, models_root, read_days
+from tickplant_quant.lake import VENUE, days, lake_root, models_root, read_days
 from tickplant_quant.signals import PREDICTION_SCHEMA, model_predictions
 
 LIVE_TTL = 10
@@ -124,10 +124,10 @@ def partition_values(directory: Path, prefix: str) -> list[str]:
 @st.cache_data(ttl=LAKE_TTL)
 def lake_days(table: str) -> list[datetime.date]:
     directory = lake_root() / table / f"venue={VENUE}"
-    days = []
+    dates = []
     for value in partition_values(directory, "date"):
-        days.append(datetime.date.fromisoformat(value))
-    return days
+        dates.append(datetime.date.fromisoformat(value))
+    return dates
 
 
 @st.cache_data(ttl=LAKE_TTL)
@@ -149,7 +149,9 @@ def lake_predictions(
     start_date: datetime.date,
     end_date: datetime.date,
     model_date: datetime.date | None,
+    models_version: float,
 ) -> pl.DataFrame:
+    """Lake features predicted as in model_predictions; models_version only keys the cache."""
     features = read_days("features_10s", symbol, start_date, end_date)
     if features is None:
         return pl.DataFrame(schema=PREDICTION_SCHEMA)
@@ -175,6 +177,49 @@ def model_dates(symbols: list[str]) -> list[datetime.date]:
     for value in sorted(common or set(), reverse=True):
         result.append(datetime.date.fromisoformat(value))
     return result
+
+
+def models_version(symbol: str) -> float:
+    """Newest model.json modification time, a cache key so a new model shows at once."""
+    newest = 0.0
+    for path in (models_root() / f"symbol={symbol}").glob("date=*/model.json"):
+        newest = max(newest, path.stat().st_mtime)
+    return newest
+
+
+def missing_models(
+    symbols: list[str], start_date: datetime.date, end_date: datetime.date
+) -> list[str]:
+    """Days the newest-before-each-day rule has no model for, one message per symbol."""
+    messages = []
+    for symbol in symbols:
+        dates = model_dates([symbol])
+        uncovered = []
+        for day in days(start_date, end_date):
+            if dates and dates[-1] < day:
+                continue
+            uncovered.append(day.isoformat())
+        if uncovered:
+            messages.append(f"{symbol}: no model trained before {', '.join(uncovered)}")
+    return messages
+
+
+@st.cache_data(ttl=LAKE_TTL)
+def model_history(symbol: str, models_version: float) -> pl.DataFrame:
+    """Scores of every trained model for the symbol; models_version only keys the cache."""
+    rows = []
+    for trained_on in model_dates([symbol]):
+        metrics = symbol_model(symbol, trained_on).metrics
+        rows.append(
+            {
+                "trained_on": trained_on.isoformat(),
+                "rows": metrics.get("rows"),
+                "r2_in_sample": metrics.get("r2_in_sample"),
+                "r2_out_of_sample": metrics.get("r2_out_of_sample"),
+                "ic_out_of_sample": metrics.get("ic_out_of_sample"),
+            }
+        )
+    return pl.DataFrame(rows)
 
 
 def symbol_model(symbol: str, day: datetime.date) -> Model:

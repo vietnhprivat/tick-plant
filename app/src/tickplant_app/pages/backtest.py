@@ -1,4 +1,5 @@
 import datetime
+import threading
 
 import polars as pl
 import streamlit as st
@@ -41,7 +42,7 @@ def show_result(result: BacktestResult) -> None:
     headline = st.columns(5)
     headline[0].metric("Total PnL", f"${number(stats['total_pnl'], ',.4f')}")
     headline[1].metric("Commissions", f"${number(stats['commissions'], ',.4f')}")
-    headline[2].metric("Round trips", number(stats["round_trips"], ",d"))
+    headline[2].metric("Round trips", number(stats["round_trips"], ",.0f"))
     headline[3].metric("Hit rate", number(stats["hit_rate"], ".1%"))
     headline[4].metric("Sharpe", number(stats["sharpe_annualized"], ",.2f"))
     st.caption(
@@ -55,7 +56,7 @@ def show_result(result: BacktestResult) -> None:
         "95% CI of the mean (bps)",
         interval(stats["mean_trade_return_ci_low"], stats["mean_trade_return_ci_high"]),
     )
-    trades[3].metric("Fills", number(stats["fills"], ",d"))
+    trades[3].metric("Fills", number(stats["fills"], ",.0f"))
     st.caption(
         "Trade returns are realized PnL over entry notional per round trip; the CI needs 30."
     )
@@ -69,6 +70,28 @@ def show_result(result: BacktestResult) -> None:
     st.dataframe(result.fills, hide_index=True)
 
 
+@st.cache_resource
+def backtest_lock() -> threading.Lock:
+    """One backtest at a time per process: runs share the Nautilus catalog directory."""
+    return threading.Lock()
+
+
+def describe(
+    period: tuple[datetime.date, datetime.date],
+    symbols: list[str],
+    signal: str,
+    model_date: datetime.date | None,
+    threshold_bps: float,
+    fees: bool,
+    latency_ms: int,
+) -> str:
+    model = f" ({model_label(model_date)})" if signal == RIDGE else ""
+    return (
+        f"{period[0]} to {period[1]}, {', '.join(symbols)}, {signal}{model}, threshold "
+        f"{threshold_bps:g} bps, fees {'on' if fees else 'off'}, latency {latency_ms} ms"
+    )
+
+
 def render() -> None:
     st.title("Backtest")
     days = data.lake_days("quotes")
@@ -76,42 +99,44 @@ def render() -> None:
         st.info("The lake has no quotes yet: materialize the Dagster lake assets first.")
         return
     available_symbols = data.lake_symbols("quotes")
-    model_dates = data.model_dates(available_symbols)
 
-    with st.form("backtest"):
-        top = st.columns(3)
-        period = top[0].date_input(
-            "Dates (UTC)", value=(days[-1], days[-1]), min_value=days[0], max_value=days[-1]
-        )
-        symbols = top[1].multiselect("Symbols", available_symbols, default=available_symbols)
-        signal = top[2].selectbox("Signal", [RIDGE, PLACEHOLDER])
-        bottom = st.columns(4)
-        model_date = bottom[0].selectbox("Model", [None, *model_dates], format_func=model_label)
-        threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 5.0, 0.5)
-        latency_ms = bottom[2].number_input("Latency (ms)", 0, 60_000, 0, 50)
-        fees = bottom[3].toggle("Coinbase taker fee (0.6%)")
-        submitted = st.form_submit_button("Run backtest", type="primary")
+    top = st.columns(3)
+    period = top[0].date_input(
+        "Dates (UTC)", value=(days[-1], days[-1]), min_value=days[0], max_value=days[-1]
+    )
+    symbols = top[1].multiselect("Symbols", available_symbols, default=available_symbols)
+    signal = top[2].selectbox("Signal", [RIDGE, PLACEHOLDER])
+    bottom = st.columns(4)
+    model_date = bottom[0].selectbox(
+        "Model",
+        [None, *data.model_dates(symbols)],
+        format_func=model_label,
+        disabled=signal != RIDGE,
+    )
+    threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 5.0, 0.5)
+    latency_ms = bottom[2].number_input("Latency (ms)", 0, 60_000, 0, 50)
+    fees = bottom[3].toggle("Coinbase taker fee (0.6%)")
+    if len(period) != 2 or not symbols:
+        st.info("Pick a start and end date and at least one symbol.")
+        return
+    dates = (period[0], period[1])
+    if signal == RIDGE and model_date is None:
+        for message in data.missing_models(symbols, dates[0], dates[1]):
+            st.warning(message)
 
-    if submitted:
-        if len(period) != 2 or not symbols:
-            st.warning("Pick a start and end date and at least one symbol.")
-            return
-        with st.spinner("Building the catalog and running NautilusTrader"):
+    if st.button("Run backtest", type="primary"):
+        parameters = (dates, symbols, signal, model_date, threshold_bps, fees, latency_ms)
+        with st.spinner("Building the catalog and running NautilusTrader"), backtest_lock():
             try:
-                st.session_state["backtest_result"] = backtest(
-                    (period[0], period[1]),
-                    symbols,
-                    signal,
-                    model_date,
-                    threshold_bps,
-                    fees,
-                    latency_ms,
-                )
+                result = backtest(*parameters)
             except LookupError as error:
                 st.error(str(error))
                 return
+        st.session_state["backtest_result"] = (describe(*parameters), result)
 
-    result = st.session_state.get("backtest_result")
-    if result is None:
+    stored = st.session_state.get("backtest_result")
+    if stored is None:
         return
+    description, result = stored
+    st.caption(f"Result for {description}.")
     show_result(result)

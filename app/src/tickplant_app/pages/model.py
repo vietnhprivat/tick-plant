@@ -15,6 +15,9 @@ def render() -> None:
     symbol = controls[0].selectbox("Symbol", symbols)
     dates = data.model_dates([symbol])
     day = controls[1].selectbox("Trained on", dates)
+    if day is None:
+        st.info(f"No model.json for {symbol} yet.")
+        return
     model = data.symbol_model(symbol, day)
 
     metrics = model.metrics
@@ -22,7 +25,7 @@ def render() -> None:
     headline[0].metric("R² in-sample", number(metrics.get("r2_in_sample"), ".4f"))
     headline[1].metric("R² out-of-sample", number(metrics.get("r2_out_of_sample"), ".4f"))
     headline[2].metric("IC out-of-sample", number(metrics.get("ic_out_of_sample"), ".4f"))
-    headline[3].metric("Rows", number(metrics.get("rows"), ",d"))
+    headline[3].metric("Rows", number(metrics.get("rows"), ",.0f"))
     transforms = []
     for name, transform in model.transforms.items():
         transforms.append(f"{transform}({name})")
@@ -48,16 +51,4 @@ def render() -> None:
     )
 
     st.subheader("Across dates")
-    rows = []
-    for trained_on in dates:
-        history = data.symbol_model(symbol, trained_on).metrics
-        rows.append(
-            {
-                "trained_on": trained_on.isoformat(),
-                "rows": history.get("rows"),
-                "r2_in_sample": history.get("r2_in_sample"),
-                "r2_out_of_sample": history.get("r2_out_of_sample"),
-                "ic_out_of_sample": history.get("ic_out_of_sample"),
-            }
-        )
-    st.dataframe(pl.DataFrame(rows), hide_index=True)
+    st.dataframe(data.model_history(symbol, data.models_version(symbol)), hide_index=True)
