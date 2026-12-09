@@ -2012,8 +2012,10 @@ dependencies = [
     { name = "dagster-postgres" },
     { name = "dagster-webserver" },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "pyarrow" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "tickplant" },
 ]
 
@@ -2024,8 +2026,10 @@ requires-dist = [
     { name = "dagster-postgres", specifier = ">=0.29.32" },
     { name = "dagster-webserver", specifier = ">=1.13.32" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "numpy", specifier = ">=2.5.5" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
+    { name = "scipy", specifier = ">=1.18.1" },
     { name = "tickplant", editable = "pipeline" },
 ]
 

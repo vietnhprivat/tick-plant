@@ -1,5 +1,6 @@
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ import dagster as dg
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from scipy.stats import rankdata
+from scipy.stats import spearmanr
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
 from tickplant.venues.coinbase import VENUE
@@ -28,8 +29,12 @@ FEATURES = [
     "trade_imbalance",
     "vwap_distance",
 ]
+TRANSFORMS = {"trade_count": "log1p", "volume": "log1p"}
 TARGET = "mid_return_60s"
-HORIZON_NS = 60 * 1_000_000_000
+SECOND_NS = 1_000_000_000
+WINDOW_NS = 10 * SECOND_NS
+HORIZON_NS = 60 * SECOND_NS
+PURGE_ROWS = HORIZON_NS // WINDOW_NS
 TRAIN_FRACTION = 0.8
 MINIMUM_ROWS = 500
 
@@ -42,6 +47,10 @@ def models_root() -> Path:
     return Path(os.environ.get("MODELS_ROOT", "data/models"))
 
 
+def column_values(table: pa.Table, name: str) -> np.ndarray:
+    return table.column(name).to_numpy().astype(float)
+
+
 def with_labels(table: pa.Table) -> pa.Table:
     """Label each 10 s window with the mid return over the next 60 s.
 
@@ -49,8 +58,10 @@ def with_labels(table: pa.Table) -> pa.Table:
     window_start + 10 s. The label is mid(window_start + 60 s) / mid(window_start) - 1: from the
     moment the features are known to the end of the window exactly 60 s later, with no overlap.
     The future row is found by an exact join on window_start + 60 s, so rows whose future window
-    is missing are dropped, as are rows with any null feature.
+    is missing are dropped, as are rows without a positive mid or with a non-finite feature or
+    label.
     """
+    table = table.filter(pa.array(column_values(table, "mid") > 0))
     window_start = table.column("window_start").cast(pa.int64())
     current = table.select(["mid", *FEATURES]).append_column("window_start", window_start)
     future = pa.table(
@@ -60,18 +71,24 @@ def with_labels(table: pa.Table) -> pa.Table:
         }
     )
     joined = current.join(future, "window_start", join_type="inner")
-    label = joined.column("future_mid").to_numpy() / joined.column("mid").to_numpy() - 1
+    label = column_values(joined, "future_mid") / column_values(joined, "mid") - 1
     labeled = joined.append_column(TARGET, pa.array(label)).select(
         ["window_start", *FEATURES, TARGET]
     )
-    return labeled.drop_null().sort_by("window_start")
+    finite = np.isfinite(label)
+    for name in FEATURES:
+        finite &= np.isfinite(column_values(labeled, name))
+    return labeled.filter(pa.array(finite)).sort_by("window_start")
 
 
 def to_arrays(labeled: pa.Table) -> tuple[np.ndarray, np.ndarray]:
     columns = []
     for name in FEATURES:
-        columns.append(labeled.column(name).to_numpy().astype(float))
-    return np.column_stack(columns), labeled.column(TARGET).to_numpy().astype(float)
+        values = column_values(labeled, name)
+        if TRANSFORMS.get(name) == "log1p":
+            values = np.log1p(values)
+        columns.append(values)
+    return np.column_stack(columns), column_values(labeled, TARGET)
 
 
 def fit(features: np.ndarray, labels: np.ndarray, alpha: float) -> dict[str, Any]:
@@ -92,21 +109,35 @@ def predict(parameters: dict[str, Any], features: np.ndarray) -> np.ndarray:
     return parameters["intercept"] + standardized @ np.array(parameters["coefficients"])
 
 
+def finite_or_none(value: Any) -> float | None:
+    value = float(value)
+    if not math.isfinite(value):
+        return None
+    return value
+
+
 def train(features: np.ndarray, labels: np.ndarray, alpha: float) -> dict[str, Any]:
+    """Fit on all rows; score a time-ordered holdout.
+
+    The holdout model trains on rows before the last 20%, minus the PURGE_ROWS just before it,
+    whose labels would reach into the holdout period.
+    """
     split = int(len(labels) * TRAIN_FRACTION)
-    holdout = predict(fit(features[:split], labels[:split], alpha), features[split:])
+    purged = split - PURGE_ROWS
+    holdout = predict(fit(features[:purged], labels[:purged], alpha), features[split:])
     parameters = fit(features, labels, alpha)
-    ranks = np.corrcoef(rankdata(holdout), rankdata(labels[split:]))
+    correlation: Any = spearmanr(holdout, labels[split:])
     return {
         "target": TARGET,
         "features": FEATURES,
+        "transforms": TRANSFORMS,
         **parameters,
         "alpha": alpha,
         "metrics": {
             "rows": len(labels),
-            "r2_in_sample": float(r2_score(labels, predict(parameters, features))),
-            "r2_out_of_sample": float(r2_score(labels[split:], holdout)),
-            "ic_out_of_sample": float(ranks[0, 1]),
+            "r2_in_sample": finite_or_none(r2_score(labels, predict(parameters, features))),
+            "r2_out_of_sample": finite_or_none(r2_score(labels[split:], holdout)),
+            "ic_out_of_sample": finite_or_none(correlation.statistic),
         },
     }
 
@@ -115,7 +146,7 @@ def write_model(model: dict[str, Any], directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "model.json"
     temporary = directory / ".model.json.tmp"
-    temporary.write_text(json.dumps(model, indent=2))
+    temporary.write_text(json.dumps(model, indent=2, allow_nan=False))
     os.replace(temporary, path)
     return path
 
@@ -137,10 +168,13 @@ def coefficients_markdown(models: dict[str, dict[str, Any]]) -> str:
 @dg.asset(group_name="models", partitions_def=daily_partitions, deps=[lake_features])
 def ridge_model(context: dg.AssetExecutionContext, config: RidgeConfig) -> dg.MaterializeResult:
     day = context.partition_key
+    venue_directory = lake_root() / "features_10s" / f"venue={VENUE}"
+    paths = sorted(venue_directory.glob(f"symbol=*/date={day}/data.parquet"))
+    if not paths:
+        raise dg.Failure(f"No features_10s lake files for {day} under {venue_directory}")
     models = {}
     metadata = {}
-    venue_directory = lake_root() / "features_10s" / f"venue={VENUE}"
-    for path in sorted(venue_directory.glob(f"symbol=*/date={day}/data.parquet")):
+    for path in paths:
         symbol = path.parent.parent.name.removeprefix("symbol=")
         features, labels = to_arrays(with_labels(pq.read_table(path)))
         if len(labels) < MINIMUM_ROWS:
@@ -156,7 +190,11 @@ def ridge_model(context: dg.AssetExecutionContext, config: RidgeConfig) -> dg.Ma
         model_path = write_model(model, models_root() / f"symbol={symbol}" / f"date={day}")
         models[symbol] = model
         for key, value in model["metrics"].items():
+            if value is None:
+                continue
             metadata[f"{symbol}/{key}"] = value
         metadata[f"{symbol}/path"] = str(model_path)
+    if not models:
+        raise dg.Failure(f"No symbol had {MINIMUM_ROWS} training rows for {day}")
     metadata["coefficients"] = dg.MetadataValue.md(coefficients_markdown(models))
     return dg.MaterializeResult(metadata=metadata)
