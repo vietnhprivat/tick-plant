@@ -33,13 +33,13 @@ Dagster handles trade gap backfill from the REST API, the daily Parquet export, 
 
 ## Design decisions
 
-- **Kafka as a replayable log.** Every consumer reads from topics with 7 day retention, so a sink or Flink job that is down catches up from its committed position and derived data can be rebuilt by replay.
+- **Kafka as a replayable log.** Topics keep 7 days, capped at 2 GiB per partition, except `paper.fills`, which is kept forever. A sink that is down resumes from its committed offsets, and Flink restores from its latest retained checkpoint, so outages are caught up from the log rather than lost.
 - **Event time with watermarks.** Flink windows on the exchange timestamp and closes them with watermarks, so bars and features do not depend on when messages happen to arrive.
 - **At-least-once delivery, idempotent sinks.** Duplicates are expected; ClickHouse ReplacingMergeTree tables collapse them and readers use `FINAL`.
 - **Gaps are measured.** Trade-id gap detection finds missing trades, and a Dagster asset backfills them from the REST API with an asset check that reports remaining gaps.
 - **Two timestamps.** `exchange_ts` is the venue's clock, `recv_ts` is ours; the difference is a latency measure and event-time logic uses only the former.
 - **One Dagster run per partition.** Each UTC day is its own run (the run coordinator allows one at a time), so a failed day is retried alone.
-- **Training/serving parity.** Paper trading and backtests use the same feature definitions, the same model-selection rule and the same signal timing.
+- **Training/serving parity.** Paper trading and backtests use one shared signal-timing constant and one model-selection rule.
 
 ## Run it from scratch
 
@@ -47,10 +47,11 @@ Prerequisites: Docker with Compose, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 cp .env.example .env
+mkdir -p data/lake data/models data/nautilus
 make up
 ```
 
-`make up` builds the images and starts everything. It creates the Kafka topics (`kafka-init`), applies the ClickHouse migrations (`clickhouse-migrate`) and submits the three Flink jobs (`flink-submit`). Then the producer, sink, signal service, paper trader, Dagster, Streamlit and monitoring services come up.
+`make up` builds the images and starts everything. It creates the Kafka topics (`kafka-init`), applies the ClickHouse migrations (`clickhouse-migrate`) and submits the three Flink jobs (`flink-submit`). The `mkdir` keeps a rootful Docker from creating root-owned bind-mount directories. Then the producer, sink, signal service, paper trader, Dagster, Streamlit and monitoring services come up.
 
 | Service | URL |
 | --- | --- |
@@ -60,27 +61,22 @@ make up
 | Kafka UI | http://localhost:8080 |
 | Prometheus | http://localhost:9090 |
 | Flink UI | http://localhost:8081 |
-| ClickHouse HTTP | http://localhost:8123 |
+| ClickHouse HTTP | http://localhost:8123 (native protocol on 9000) |
 | Kafka (host) | localhost:9092 |
 
-Other targets: `make down`, `make reset` (also deletes volumes), `make logs`, `make topics`, `make migrate`, `make clickhouse` (SQL shell), `make gaps`, `make check-bars`.
+Other targets: `make down` (takes Flink savepoints first), `make flink-stop`, `make reset` (also deletes volumes), `make logs`, `make topics`, `make migrate`, `make clickhouse` (SQL shell), `make gaps`, `make check-bars`.
 
 ## First run
 
-Signals and the paper trader stay idle until a full UTC day has been exported to the lake and the first model has been trained from it. After at least one complete UTC day of capture:
+Signals and the paper trader stay idle until a full UTC day has been exported to the lake and the first model has been trained from it. The `lake_daily` schedule does this automatically at 00:10 UTC for the previous day, and the first model becomes usable from 01:00 UTC on the following day. The instruments table is refreshed by the `instruments_daily` schedule at 00:05 UTC. Both schedules are enabled by default.
 
-1. Open Dagster at http://localhost:3000 and go to Assets.
-2. Select the `lake_daily` asset group (trades_backfill, lake_trades, lake_quotes, lake_bars, lake_spreads, lake_features, ridge_model) and click Materialize selected.
-3. Choose the completed day as the partition. Partitions start at 2026-12-08.
-4. Run `instruments` once if its daily schedule has not fired yet.
-
-The `lake_daily` schedule then materializes the previous day at 00:10 UTC and `instruments_daily` runs at 00:05 UTC. Both are enabled by default.
+To process a missed or historical day by hand, open Dagster at http://localhost:3000 and go to Jobs, `lake_daily`, Materialize, then choose the partition (partitions start at 2026-12-08). The assets live in the groups `lake` and `models`.
 
 ## Daily operation
 
-- `make up` rebuilds and recreates the whole stack.
+- `make up` rebuilds images and recreates only the containers whose image or configuration changed.
 - `make deploy` rebuilds and restarts only the application services (producer, sink, signals, paper-trader, dagster-code, streamlit) without touching Kafka, ClickHouse or Flink. Use it after code changes.
-- Flink job code or Flink configuration changes need `make up`, which resubmits jobs that are not running.
+- Flink job files are mounted from the host and `submit.sh` skips jobs that are already running, so `make up` does not redeploy changed job code. Run `make flink-stop`, which stops every running job with a savepoint, then `make up`: `submit.sh` resubmits the jobs with the new code, restored from those savepoints. `make down` takes the same savepoints before stopping the stack. See [Flink restarts](#flink-restarts) for changes that cannot restore.
 
 ## Flink restarts
 
@@ -124,7 +120,7 @@ uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [-
 ```
 
 Signals come from the ridge model (`model_signal_source`): lake `features_10s` rows predicted
-with the given model, or by default with the model in effect, as the live signal service
+with the model pinned by `--model-date`, or by default with the model in effect, as the live signal service
 does: model D - 1 from D 01:00 UTC, model D - 2 before that. Each signal is stamped at
 window_start + 20 s, which covers the p99 of the live emission lag. The backtest fills at the
 first trade at or after that time, at the trade's price; the paper trader also waits for the
