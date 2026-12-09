@@ -174,9 +174,9 @@ def main() -> None:
             SIGNALS_PRODUCED.labels(trading_signal.signal, trading_signal.symbol).inc()
             model_day = datetime.combine(model.trained_on, datetime.min.time(), UTC)
             MODEL_DATE.labels(trading_signal.symbol).set(model_day.timestamp())
-    finally:
         if consumed:
             commit(producer, consumer)
+    finally:
         consumer.close()
 
 

@@ -1,14 +1,15 @@
 import logging
 import os
-import signal
 import time
 from dataclasses import astuple, fields
+from threading import Event
 
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
 from prometheus_client import Counter, Histogram, start_http_server
 
+from tickplant.kafka import stop_event
 from tickplant.models import (
     Bar,
     Feature,
@@ -59,51 +60,19 @@ def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[t
     logger.info("inserted %s", ", ".join(counts))
 
 
-def main() -> None:
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
-    batch_size = int(os.environ.get("SINK_BATCH_SIZE", "1000"))
-    flush_seconds = float(os.environ.get("SINK_FLUSH_SECONDS", "1"))
-    models: dict[str, type[Record]] = {
-        os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"): Quote,
-        os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"): Trade,
-        "derived.bars.1m": Bar,
-        "derived.spreads.1m": Spread,
-        "derived.features.10s": Feature,
-        "derived.signals.10s": Signal,
-        "paper.fills": PaperFill,
-    }
-
-    client = clickhouse_connect.get_client(
-        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-        username=os.environ.get("CLICKHOUSE_USER", "tickplant"),
-        password=os.environ.get("CLICKHOUSE_PASSWORD", "tickplant"),
-        database="tickplant",
-    )
-    consumer = Consumer(
-        {
-            "bootstrap.servers": os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-            "group.id": "clickhouse-sink",
-            "enable.auto.commit": False,
-            "auto.offset.reset": "earliest",
-        }
-    )
-    consumer.subscribe(list(models))
-
-    for topic in models:
-        MESSAGES_SKIPPED.labels(topic)
-    for table in TABLES.values():
-        ROWS_INSERTED.labels(table)
+def consume(
+    consumer: Consumer,
+    client: Client,
+    models: dict[str, type[Record]],
+    stopping: Event,
+    batch_size: int,
+    flush_seconds: float,
+) -> None:
     buffers: dict[type[Record], list[tuple]] = {model: [] for model in TABLES}
     pending = 0
     next_flush = time.monotonic() + flush_seconds
     try:
-        while True:
+        while not stopping.is_set():
             if pending >= batch_size or time.monotonic() >= next_flush:
                 if pending:
                     flush(client, consumer, buffers)
@@ -134,15 +103,61 @@ def main() -> None:
                     error,
                     value,
                 )
+                consumer.store_offsets(message)
                 continue
 
             buffers[model].append(row)
+            consumer.store_offsets(message)
             pending += 1
-    except KeyboardInterrupt:
-        pass
     finally:
         if pending:
             flush(client, consumer, buffers)
+
+
+def main() -> None:
+    stopping = stop_event()
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
+    batch_size = int(os.environ.get("SINK_BATCH_SIZE", "1000"))
+    flush_seconds = float(os.environ.get("SINK_FLUSH_SECONDS", "1"))
+    models: dict[str, type[Record]] = {
+        os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"): Quote,
+        os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"): Trade,
+        "derived.bars.1m": Bar,
+        "derived.spreads.1m": Spread,
+        "derived.features.10s": Feature,
+        "derived.signals.10s": Signal,
+        "paper.fills": PaperFill,
+    }
+
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "tickplant"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", "tickplant"),
+        database=os.environ.get("CLICKHOUSE_DATABASE", "tickplant"),
+    )
+    consumer = Consumer(
+        {
+            "bootstrap.servers": os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+            "group.id": os.environ.get("KAFKA_GROUP_ID", "clickhouse-sink"),
+            "enable.auto.commit": False,
+            "enable.auto.offset.store": False,
+            "auto.offset.reset": "earliest",
+        }
+    )
+    consumer.subscribe(list(models))
+
+    for topic in models:
+        MESSAGES_SKIPPED.labels(topic)
+    for table in TABLES.values():
+        ROWS_INSERTED.labels(table)
+    try:
+        consume(consumer, client, models, stopping, batch_size, flush_seconds)
+    finally:
         consumer.close()
 
 

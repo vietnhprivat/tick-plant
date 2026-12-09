@@ -1,8 +1,13 @@
 import json
+from collections import deque
+from threading import Event
+from typing import cast
 
 import pytest
-from tickplant.models import Feature, Trade
-from tickplant.sinks.clickhouse import TABLES, to_row
+from clickhouse_connect.driver.client import Client
+from confluent_kafka import Consumer
+from tickplant.models import Feature, Record, Trade
+from tickplant.sinks.clickhouse import TABLES, consume, to_row
 
 TRADE = {
     "venue": "coinbase",
@@ -57,3 +62,92 @@ def test_to_row_keeps_null_feature_history() -> None:
 
     assert row[4:8] == (None, None, None, None)
     assert row[8] == 0.0021556860020852144
+
+
+class FakeMessage:
+    def __init__(self, partition: int, offset: int) -> None:
+        self.partition_number = partition
+        self.offset_number = offset
+
+    def error(self) -> None:
+        return None
+
+    def topic(self) -> str:
+        return "md.trades"
+
+    def partition(self) -> int:
+        return self.partition_number
+
+    def offset(self) -> int:
+        return self.offset_number
+
+    def value(self) -> bytes:
+        return json.dumps({**TRADE, "trade_id": str(self.offset_number)}).encode()
+
+
+class InterruptedMessage(FakeMessage):
+    def value(self) -> bytes:
+        raise KeyboardInterrupt
+
+
+class FakeConsumer:
+    def __init__(self, messages: list[FakeMessage], stopping: Event, stop_at: int) -> None:
+        self.messages = deque(messages)
+        self.stopping = stopping
+        self.stop_at = stop_at
+        self.stored: dict[int, int] = {}
+        self.committed: dict[int, int] = {}
+
+    def poll(self, timeout: float) -> FakeMessage | None:
+        if not self.messages:
+            return None
+        message = self.messages.popleft()
+        if message.offset() == self.stop_at:
+            self.stopping.set()
+        return message
+
+    def store_offsets(self, message: FakeMessage) -> None:
+        self.stored[message.partition()] = message.offset() + 1
+
+    def commit(self, asynchronous: bool) -> None:
+        self.committed.update(self.stored)
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.trade_ids: list[str] = []
+
+    def insert(self, table: str, rows: list[tuple], column_names: list[str]) -> None:
+        for row in rows:
+            self.trade_ids.append(row[2])
+
+
+def run_sink(consumer: FakeConsumer, client: FakeClient) -> None:
+    models: dict[str, type[Record]] = {"md.trades": Trade}
+    consume(cast(Consumer, consumer), cast(Client, client), models, consumer.stopping, 2, 60)
+
+
+def test_stop_after_poll_inserts_and_commits_the_polled_message() -> None:
+    messages = []
+    for offset in range(5):
+        messages.append(FakeMessage(offset % 2, offset))
+    consumer = FakeConsumer(messages, Event(), stop_at=2)
+    client = FakeClient()
+
+    run_sink(consumer, client)
+
+    assert client.trade_ids == ["0", "1", "2"]
+    assert consumer.committed == {0: 3, 1: 2}
+    assert len(consumer.messages) == 2
+
+
+def test_interrupt_after_poll_never_commits_past_the_unbuffered_message() -> None:
+    messages = [FakeMessage(0, 0), FakeMessage(0, 1), FakeMessage(0, 2), InterruptedMessage(0, 3)]
+    consumer = FakeConsumer(messages, Event(), stop_at=-1)
+    client = FakeClient()
+
+    with pytest.raises(KeyboardInterrupt):
+        run_sink(consumer, client)
+
+    assert client.trade_ids == ["0", "1", "2"]
+    assert consumer.committed == {0: 3}

@@ -79,6 +79,9 @@ async def run() -> None:
         }
     )
     last_trade_ids = last_trade_ids_in_kafka(bootstrap_servers, topics[Trade])
+    task = asyncio.current_task()
+    if task is not None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     try:
         async for raw, received_at in coinbase.stream(symbols, url):
             for record in coinbase.parse(raw, received_at):
@@ -93,17 +96,18 @@ async def run() -> None:
                 )
             producer.poll(0)
     finally:
-        producer.flush(10)
+        undelivered = producer.flush(10)
+        if undelivered:
+            logger.error("%d messages undelivered at shutdown", undelivered)
 
 
 def main() -> None:
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
-    with contextlib.suppress(KeyboardInterrupt):
+    with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
         asyncio.run(run())
 
 
