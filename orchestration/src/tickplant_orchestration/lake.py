@@ -164,6 +164,20 @@ def lake_spreads(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    check_specs=row_count_check("lake_features"),
+)
+def lake_features(
+    context: dg.AssetExecutionContext, clickhouse: ClickHouseResource
+) -> dg.MaterializeResult:
+    client = clickhouse.get_client()
+    day = context.partition_key
+    written = export_day(client, "features_10s", "window_start", day, "window_start")
+    return export_result(client, written, table_count_query("features_10s", "window_start"), day)
+
+
+@dg.asset(
+    group_name="lake",
+    partitions_def=daily_partitions,
     deps=[trades_backfill],
     check_specs=row_count_check("lake_bars"),
 )

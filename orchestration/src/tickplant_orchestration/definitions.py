@@ -4,17 +4,31 @@ import dagster as dg
 
 from tickplant_orchestration.backfill import no_trade_gaps, trades_backfill
 from tickplant_orchestration.instruments import instruments
-from tickplant_orchestration.lake import lake_bars, lake_quotes, lake_spreads, lake_trades
+from tickplant_orchestration.lake import (
+    lake_bars,
+    lake_features,
+    lake_quotes,
+    lake_spreads,
+    lake_trades,
+)
 from tickplant_orchestration.resources import ClickHouseResource
 
 lake_daily = dg.define_asset_job(
     "lake_daily",
-    selection=[trades_backfill, lake_trades, lake_quotes, lake_bars, lake_spreads],
+    selection=[trades_backfill, lake_trades, lake_quotes, lake_bars, lake_spreads, lake_features],
 )
 instruments_daily = dg.define_asset_job("instruments_daily", selection=[instruments])
 
 defs = dg.Definitions(
-    assets=[trades_backfill, lake_trades, lake_quotes, lake_bars, lake_spreads, instruments],
+    assets=[
+        trades_backfill,
+        lake_trades,
+        lake_quotes,
+        lake_bars,
+        lake_spreads,
+        lake_features,
+        instruments,
+    ],
     asset_checks=[no_trade_gaps],
     jobs=[lake_daily, instruments_daily],
     schedules=[

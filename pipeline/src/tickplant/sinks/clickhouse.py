@@ -9,7 +9,7 @@ import clickhouse_connect
 from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
 
-from tickplant.models import Bar, Quote, Record, Spread, Trade
+from tickplant.models import Bar, Feature, Quote, Record, Spread, Trade
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ TABLES: dict[type[Record], str] = {
     Trade: "trades",
     Bar: "bars_1m",
     Spread: "spreads_1m",
+    Feature: "features_10s",
 }
 
 
@@ -52,6 +53,7 @@ def main() -> None:
         os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"): Trade,
         "derived.bars.1m": Bar,
         "derived.spreads.1m": Spread,
+        "derived.features.10s": Feature,
     }
 
     client = clickhouse_connect.get_client(
