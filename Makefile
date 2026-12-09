@@ -25,7 +25,7 @@ up:
 	docker compose up -d --build
 
 deploy:
-	docker compose up -d --build --no-deps producer sink
+	docker compose up -d --build --no-deps producer sink dagster-code
 
 down:
 	docker compose down
