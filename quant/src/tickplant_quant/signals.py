@@ -1,5 +1,5 @@
 import datetime
-from collections.abc import Callable
+from typing import Protocol
 
 import polars as pl
 from nautilus_trader.core.data import Data
@@ -13,7 +13,19 @@ SIGNAL_CLIENT_ID = ClientId("SIGNALS")
 SIGNAL_INTERVAL = "10s"
 LOOKBACK = "-1m"
 
-SignalSource = Callable[[str, datetime.date, datetime.date], pl.DataFrame]
+
+class SignalSource(Protocol):
+    def __call__(
+        self, symbol: str, start_date: datetime.date, end_date: datetime.date, /
+    ) -> pl.DataFrame:
+        """Return predicted returns for symbol over the UTC dates start_date..end_date.
+
+        Columns: ts (datetime[ns, UTC]) and predicted_return (float). Each ts is when the
+        signal becomes available and must be >= the recv_ts of every input it used. Flink
+        features are stamped by exchange-time windows, so a model source stamps its signal at
+        window_start + 10 s plus a safety lag, or at the feature row's arrival time.
+        """
+        ...
 
 
 @customdataclass
@@ -25,7 +37,7 @@ class Signal(Data):
 def placeholder_mean_reversion_signal(
     symbol: str, start_date: datetime.date, end_date: datetime.date
 ) -> pl.DataFrame:
-    quotes = read_days("quotes", symbol, start_date, end_date)
+    quotes = read_days("quotes", symbol, start_date - datetime.timedelta(days=1), end_date)
     if quotes is None:
         return pl.DataFrame(schema={"ts": pl.Datetime("ns", "UTC"), "predicted_return": pl.Float64})
     mids = quotes.select(
@@ -54,14 +66,16 @@ def placeholder_mean_reversion_signal(
     return frame.drop_nulls().sort("ts")
 
 
-def to_signals(frame: pl.DataFrame, instrument_id: InstrumentId) -> list[CustomData]:
+def to_signals(
+    frame: pl.DataFrame, instrument_id: InstrumentId, latency_ns: int = 0
+) -> list[CustomData]:
     data_type = DataType(Signal)
     signals = []
     rows = frame.select(pl.col("ts").dt.epoch("ns"), "predicted_return").iter_rows()
     for timestamp, predicted_return in rows:
         signal = Signal(
             ts_event=timestamp,
-            ts_init=timestamp,
+            ts_init=timestamp + latency_ns,
             instrument_id=instrument_id,
             predicted_return=predicted_return,
         )

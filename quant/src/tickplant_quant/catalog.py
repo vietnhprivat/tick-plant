@@ -1,12 +1,10 @@
 import datetime
 import json
-import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import QuoteTick, TradeTick
 from nautilus_trader.model.enums import AggressorSide
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
@@ -15,13 +13,15 @@ from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 from tickplant_quant.lake import VENUE as LAKE_VENUE
-from tickplant_quant.lake import days, lake_path, lake_root
+from tickplant_quant.lake import data_directory, days, existing_paths, lake_root
 
 VENUE = Venue("COINBASE")
-DEFAULT_CATALOG_DIRECTORY = Path("data/nautilus")
-PRODUCT_URL = "https://api.coinbase.com/api/v3/brokerage/market/products/{symbol}"
 AGGRESSOR_SIDES = {"buy": AggressorSide.BUYER.value, "sell": AggressorSide.SELLER.value}
 DAY_NANOSECONDS = 86_400 * 1_000_000_000
+
+
+def catalog_root() -> Path:
+    return data_directory("NAUTILUS_CATALOG_ROOT", "data/nautilus")
 
 
 def instrument_id(symbol: str) -> InstrumentId:
@@ -29,35 +29,37 @@ def instrument_id(symbol: str) -> InstrumentId:
 
 
 def instrument_metadata(symbol: str) -> dict[str, str]:
-    paths = sorted(
-        (lake_root() / "instruments" / f"venue={LAKE_VENUE}").glob("date=*/data.parquet")
-    )
+    directory = lake_root() / "instruments" / f"venue={LAKE_VENUE}"
+    paths = sorted(directory.glob("date=*/data.parquet"))
     for path in reversed(paths):
         instruments = pl.read_parquet(path).filter(pl.col("product_id") == symbol)
         if instruments.height > 0:
             return instruments.row(0, named=True)
-    with urllib.request.urlopen(PRODUCT_URL.format(symbol=symbol), timeout=10) as response:
-        return json.load(response)
+    raise LookupError(
+        f"No instrument metadata for {symbol} under {directory}: "
+        "materialize the Dagster 'instruments' asset first"
+    )
 
 
-def currency_pair(metadata: dict[str, str], taker_fee: Decimal = Decimal(0)) -> CurrencyPair:
+def currency_pair(metadata: dict[str, str]) -> CurrencyPair:
     price_increment = Price.from_str(metadata["price_increment"])
     size_increment = Quantity.from_str(metadata["base_increment"])
     size_precision = size_increment.precision
+    quote_currency = Currency.from_str(metadata["quote_currency_id"])
     return CurrencyPair(
         instrument_id=instrument_id(metadata["product_id"]),
         raw_symbol=Symbol(metadata["product_id"]),
         base_currency=Currency.from_str(metadata["base_currency_id"]),
-        quote_currency=Currency.from_str(metadata["quote_currency_id"]),
+        quote_currency=quote_currency,
         price_precision=price_increment.precision,
         size_precision=size_precision,
         price_increment=price_increment,
         size_increment=size_increment,
         min_quantity=Quantity(float(metadata["base_min_size"]), size_precision),
         max_quantity=Quantity(float(metadata["base_max_size"]), size_precision),
-        min_notional=Money(Decimal(metadata["quote_min_size"]), USD),
-        maker_fee=taker_fee,
-        taker_fee=taker_fee,
+        min_notional=Money(Decimal(metadata["quote_min_size"]), quote_currency),
+        maker_fee=Decimal(0),
+        taker_fee=Decimal(0),
         ts_event=0,
         ts_init=0,
     )
@@ -109,8 +111,7 @@ def trade_ticks(trades: pl.DataFrame, instrument: CurrencyPair) -> list[TradeTic
     )
 
 
-def open_catalog(directory: Path = DEFAULT_CATALOG_DIRECTORY) -> ParquetDataCatalog:
-    directory = directory.resolve()
+def open_catalog(directory: Path) -> ParquetDataCatalog:
     directory.mkdir(parents=True, exist_ok=True)
     return ParquetDataCatalog(directory)
 
@@ -129,6 +130,21 @@ def day_start_nanoseconds(day: datetime.date) -> int:
     return int(start.timestamp()) * 1_000_000_000
 
 
+def fingerprint(paths: list[Path]) -> str:
+    sources = []
+    for path in paths:
+        status = path.stat()
+        sources.append([str(path), status.st_mtime_ns, status.st_size])
+    return json.dumps(sources)
+
+
+def received_between(paths: list[Path], start: int, end: int) -> pl.DataFrame:
+    if not paths:
+        return pl.DataFrame()
+    frame = pl.read_parquet(paths)
+    return frame.filter(pl.col("recv_ts").dt.epoch("ns").is_between(start, end))
+
+
 def write_day(catalog: ParquetDataCatalog, instrument: CurrencyPair, day: datetime.date) -> None:
     start = day_start_nanoseconds(day)
     end = start + DAY_NANOSECONDS - 1
@@ -137,19 +153,25 @@ def write_day(catalog: ParquetDataCatalog, instrument: CurrencyPair, day: dateti
         ("quotes", QuoteTick, quote_ticks),
         ("trades", TradeTick, trade_ticks),
     ):
-        if (start, end) in catalog.get_intervals(data_class, instrument.id.value):
+        paths = existing_paths(table, symbol, day - datetime.timedelta(days=1), day)
+        source = fingerprint(paths)
+        marker = Path(catalog.path) / "lake_sources" / table / symbol / f"{day.isoformat()}.json"
+        if marker.exists() and marker.read_text() == source:
             continue
-        path = lake_path(table, symbol, day)
-        if not path.exists():
-            continue
-        catalog.write_data(convert(pl.read_parquet(path), instrument), start=start, end=end)
+        marker.unlink(missing_ok=True)
+        catalog.delete_data_range(data_class, instrument.id.value, start, end)
+        frame = received_between(paths, start, end)
+        if frame.height > 0:
+            catalog.write_data(convert(frame, instrument), start=start, end=end)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(source)
 
 
 def build_catalog(
     start_date: datetime.date,
     end_date: datetime.date,
     symbols: list[str],
-    directory: Path = DEFAULT_CATALOG_DIRECTORY,
+    directory: Path,
 ) -> ParquetDataCatalog:
     catalog = open_catalog(directory)
     for symbol in symbols:

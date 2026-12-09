@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-import numpy as np
 import polars as pl
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import MakerTakerFeeModel
@@ -26,9 +25,9 @@ from nautilus_trader.model.position import Position
 
 from tickplant_quant.catalog import (
     DAY_NANOSECONDS,
-    DEFAULT_CATALOG_DIRECTORY,
     VENUE,
     build_catalog,
+    catalog_root,
     day_start_nanoseconds,
     instrument_id,
     with_taker_fee,
@@ -44,7 +43,17 @@ from tickplant_quant.strategy import ThresholdStrategy, ThresholdStrategyConfig
 COINBASE_TAKER_FEE = Decimal("0.006")
 STARTING_BALANCE = 1_000
 MINUTES_PER_YEAR = 365 * 24 * 60
+MINIMUM_TRADES_FOR_CI = 30
 PRECISE_USD = Currency("USD", 8, 840, "United States dollar", CurrencyType.FIAT)
+EQUITY_SCHEMA = {
+    "ts": pl.Int64,
+    "instrument_id": pl.String,
+    "position": pl.Float64,
+    "pnl": pl.Float64,
+    "active": pl.Boolean,
+}
+
+Currency.register(PRECISE_USD, overwrite=True)
 
 
 @dataclass
@@ -52,7 +61,7 @@ class BacktestResult:
     fills: pl.DataFrame
     positions: pl.DataFrame
     equity: pl.DataFrame
-    stats: dict[str, float | int]
+    stats: dict[str, float | int | None]
 
 
 def to_datetime(column: str) -> pl.Expr:
@@ -92,6 +101,9 @@ def fill_rows(engine: BacktestEngine) -> pl.DataFrame:
 def position_row(position: Position) -> dict:
     entry_notional = position.peak_qty.as_double() * position.avg_px_open
     realized_pnl = position.realized_pnl.as_double() if position.realized_pnl else 0.0
+    commission = 0.0
+    for money in position.commissions():
+        commission += money.as_double()
     return {
         "instrument_id": position.instrument_id.value,
         "direction": "long" if position.entry == OrderSide.BUY else "short",
@@ -101,6 +113,7 @@ def position_row(position: Position) -> dict:
         "opened": position.ts_opened,
         "closed": position.ts_closed if position.is_closed else None,
         "realized_pnl": realized_pnl,
+        "commission": commission,
         "return": realized_pnl / entry_notional,
         "is_open": position.is_open,
     }
@@ -123,6 +136,7 @@ def position_rows(engine: BacktestEngine) -> pl.DataFrame:
         "opened": pl.Int64,
         "closed": pl.Int64,
         "realized_pnl": pl.Float64,
+        "commission": pl.Float64,
         "return": pl.Float64,
         "is_open": pl.Boolean,
     }
@@ -132,22 +146,44 @@ def position_rows(engine: BacktestEngine) -> pl.DataFrame:
     )
 
 
+def sharpe_ratio(equity: pl.DataFrame) -> float:
+    """Annualised Sharpe of 1-minute changes in total PnL.
+
+    Only changes between two consecutive active minutes count (a quote arrived in the
+    preceding minute), so idle time before the data, gaps and days without data are left
+    out, as is the partial final row recorded on stop. Annualised over a 24/7 year of
+    525,600 minutes.
+    """
+    total = equity.group_by("ts").agg(pl.col("pnl").sum(), pl.col("active").any()).sort("ts")
+    total = total.with_columns(change=pl.col("pnl").diff())
+    changes = total.filter(pl.col("active") & pl.col("active").shift(1))["change"].to_numpy()
+    if len(changes) < 2:
+        return math.nan
+    deviation = changes.std(ddof=1)
+    if deviation == 0:
+        return math.nan
+    return float(changes.mean() / deviation * math.sqrt(MINUTES_PER_YEAR))
+
+
 def summary(
     fills: pl.DataFrame, positions: pl.DataFrame, equity: pl.DataFrame
-) -> dict[str, float | int]:
+) -> dict[str, float | int | None]:
     closed = positions.filter(~pl.col("is_open"))
     returns = closed["return"].to_numpy()
     count = len(returns)
     mean = float(returns.mean()) if count else math.nan
     deviation = float(returns.std(ddof=1)) if count > 1 else math.nan
-    margin = 1.96 * deviation / math.sqrt(count) if count > 1 else math.nan
-    total = equity.group_by("ts").agg(pl.col("pnl").sum()).sort("ts")["pnl"].to_numpy()
-    changes = np.diff(total)
-    sharpe = math.nan
-    if len(changes) > 1 and changes.std(ddof=1) > 0:
-        sharpe = float(changes.mean() / changes.std(ddof=1) * math.sqrt(MINUTES_PER_YEAR))
+    ci_low = None
+    ci_high = None
+    if count >= MINIMUM_TRADES_FOR_CI:
+        margin = 1.96 * deviation / math.sqrt(count)
+        ci_low = mean - margin
+        ci_high = mean + margin
+    wins = int((returns > 0).sum())
+    losses = int((returns < 0).sum())
+    total = equity.group_by("ts").agg(pl.col("pnl").sum()).sort("ts")["pnl"]
     return {
-        "total_pnl": float(total[-1]) if len(total) else 0.0,
+        "total_pnl": float(total[-1]) if total.len() else 0.0,
         "realized_pnl": float(closed["realized_pnl"].sum()),
         "commissions": float(fills["commission"].sum()),
         "fills": fills.height,
@@ -155,11 +191,30 @@ def summary(
         "round_trips": count,
         "mean_trade_return": mean,
         "std_trade_return": deviation,
-        "mean_trade_return_ci_low": mean - margin,
-        "mean_trade_return_ci_high": mean + margin,
-        "hit_rate": float((returns > 0).mean()) if count else math.nan,
-        "sharpe_annualized": sharpe,
+        "mean_trade_return_ci_low": ci_low,
+        "mean_trade_return_ci_high": ci_high,
+        "hit_rate": wins / (wins + losses) if wins + losses else math.nan,
+        "active_minutes": equity.filter(pl.col("active"))["ts"].n_unique(),
+        "sharpe_annualized": sharpe_ratio(equity),
     }
+
+
+def collect_results(engine: BacktestEngine, strategy: ThresholdStrategy) -> BacktestResult:
+    fills = fill_rows(engine)
+    positions = position_rows(engine)
+    equity = pl.DataFrame(strategy.equity_rows, schema=EQUITY_SCHEMA)
+    equity = equity.with_columns(ts=to_datetime("ts"))
+    orders = engine.cache.orders()
+    orders_filled = 0
+    for order in orders:
+        if order.status == OrderStatus.FILLED:
+            orders_filled += 1
+    stats = summary(fills, positions, equity)
+    stats["orders"] = len(orders)
+    stats["orders_filled"] = orders_filled
+    stats["sub_minimum_orders"] = strategy.sub_minimum_orders
+    stats["minimum_size_instruments"] = len(strategy.minimum_size_instruments)
+    return BacktestResult(fills=fills, positions=positions, equity=equity, stats=stats)
 
 
 def run_backtest(
@@ -170,66 +225,56 @@ def run_backtest(
     threshold: float = 0.0005,
     fees: bool = False,
     trades: bool = False,
-    catalog_directory: Path = DEFAULT_CATALOG_DIRECTORY,
+    latency_ns: int = 0,
+    catalog_directory: Path | None = None,
 ) -> BacktestResult:
     started = time.monotonic()
-    Currency.register(PRECISE_USD, overwrite=True)
-    catalog = build_catalog(start_date, end_date, symbols, catalog_directory)
+    directory = catalog_root() if catalog_directory is None else catalog_directory.resolve()
+    catalog = build_catalog(start_date, end_date, symbols, directory)
     start = day_start_nanoseconds(start_date)
     end = day_start_nanoseconds(end_date) + DAY_NANOSECONDS - 1
     taker_fee = COINBASE_TAKER_FEE if fees else Decimal(0)
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    engine.add_venue(
-        venue=VENUE,
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        base_currency=PRECISE_USD,
-        starting_balances=[Money(STARTING_BALANCE, PRECISE_USD)],
-        fee_model=MakerTakerFeeModel(),
-        book_type=BookType.L1_MBP,
-    )
-    instrument_ids = []
     data_classes = [QuoteTick, TradeTick] if trades else [QuoteTick]
-    for symbol in symbols:
-        identifier = instrument_id(symbol)
-        instrument = catalog.instruments(instrument_ids=[identifier.value])[0]
-        engine.add_instrument(with_taker_fee(instrument, taker_fee))
-        for data_class in data_classes:
-            data = catalog.query(data_class, identifiers=[identifier.value], start=start, end=end)
-            if data:
+    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
+    try:
+        engine.add_venue(
+            venue=VENUE,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.MARGIN,
+            base_currency=PRECISE_USD,
+            starting_balances=[Money(STARTING_BALANCE, PRECISE_USD)],
+            fee_model=MakerTakerFeeModel(),
+            book_type=BookType.L1_MBP,
+        )
+        instrument_ids = []
+        for symbol in symbols:
+            identifier = instrument_id(symbol)
+            instrument_ids.append(identifier)
+            instrument = catalog.instruments(instrument_ids=[identifier.value])[0]
+            engine.add_instrument(with_taker_fee(instrument, taker_fee))
+            for data_class in data_classes:
+                data = catalog.query(
+                    data_class, identifiers=[identifier.value], start=start, end=end
+                )
+                if not data:
+                    continue
                 engine.add_data(data, sort=False)
-        signals = to_signals(signal_source(symbol, start_date, end_date), identifier)
-        if signals:
+            frame = signal_source(symbol, start_date, end_date)
+            signals = to_signals(frame, identifier, latency_ns)
+            if not signals:
+                continue
             engine.add_data(signals, client_id=SIGNAL_CLIENT_ID, sort=False)
-        instrument_ids.append(identifier)
-    engine.sort_data()
-    strategy = ThresholdStrategy(
-        ThresholdStrategyConfig(instrument_ids=instrument_ids, threshold=threshold)
-    )
-    engine.add_strategy(strategy)
-    engine.run(start=start, end=end)
-    fills = fill_rows(engine)
-    positions = position_rows(engine)
-    equity_schema = {
-        "ts": pl.Int64,
-        "instrument_id": pl.String,
-        "position": pl.Float64,
-        "pnl": pl.Float64,
-    }
-    equity = pl.DataFrame(strategy.equity_rows, schema=equity_schema)
-    equity = equity.with_columns(ts=to_datetime("ts"))
-    orders = engine.cache.orders()
-    orders_filled = 0
-    for order in orders:
-        if order.status == OrderStatus.FILLED:
-            orders_filled += 1
-    engine.dispose()
-    stats = summary(fills, positions, equity)
-    stats["orders"] = len(orders)
-    stats["orders_filled"] = orders_filled
-    stats["minimum_size_instruments"] = len(strategy.minimum_size_instruments)
-    stats["runtime_seconds"] = time.monotonic() - started
-    return BacktestResult(fills=fills, positions=positions, equity=equity, stats=stats)
+        engine.sort_data()
+        strategy = ThresholdStrategy(
+            ThresholdStrategyConfig(instrument_ids=instrument_ids, threshold=threshold)
+        )
+        engine.add_strategy(strategy)
+        engine.run(start=start, end=end)
+        result = collect_results(engine, strategy)
+    finally:
+        engine.dispose()
+    result.stats["runtime_seconds"] = time.monotonic() - started
+    return result
 
 
 def main() -> None:
@@ -240,7 +285,8 @@ def main() -> None:
     parser.add_argument("--threshold", type=float, default=0.0005)
     parser.add_argument("--fees", action="store_true")
     parser.add_argument("--trades", action="store_true")
-    parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG_DIRECTORY)
+    parser.add_argument("--latency-ns", type=int, default=0)
+    parser.add_argument("--catalog", type=Path)
     arguments = parser.parse_args()
     result = run_backtest(
         arguments.start,
@@ -249,6 +295,7 @@ def main() -> None:
         threshold=arguments.threshold,
         fees=arguments.fees,
         trades=arguments.trades,
+        latency_ns=arguments.latency_ns,
         catalog_directory=arguments.catalog,
     )
     print(result.fills)

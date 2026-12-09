@@ -2247,7 +2247,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "nautilus-trader", specifier = ">=1.231.0" },
-    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "polars", specifier = ">=1.0" },
 ]
 

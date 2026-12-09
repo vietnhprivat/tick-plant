@@ -13,6 +13,7 @@ tick-plant/
 ├── pipeline/           data capture package (tickplant)
 │   └── src/tickplant/
 │       └── venues/     venue adapters (all Coinbase specifics live here)
+├── quant/              Nautilus Trader backtests over the lake (tickplant_quant)
 └── data/               gitignored
 ```
 
@@ -32,6 +33,20 @@ make test    # pytest
 make fmt     # ruff format + fix
 make lint    # ruff check only
 ```
+
+## Backtests
+
+```bash
+uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [--fees]
+```
+
+`run_backtest` in `tickplant_quant.backtest` returns fills, positions, an equity curve and
+summary stats. Paths come from environment variables; relative values resolve against the
+repository root, not the working directory:
+
+- `LAKE_ROOT` (default `data/lake`): the Parquet lake, including the `instruments` table
+  written by the Dagster `instruments` asset
+- `NAUTILUS_CATALOG_ROOT` (default `data/nautilus`): the Nautilus catalog built from the lake
 
 ## Milestones
 
