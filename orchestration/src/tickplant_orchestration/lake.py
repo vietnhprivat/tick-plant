@@ -8,7 +8,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from clickhouse_connect.driver.client import Client
 
-from tickplant_orchestration.backfill import daily_partitions, trades_backfill
+from tickplant_orchestration.backfill import (
+    daily_partitions,
+    require_day_complete,
+    trades_backfill,
+)
 from tickplant_orchestration.resources import ClickHouseResource
 
 TABLE_QUERY = """
@@ -41,6 +45,8 @@ ORDER BY window_start
 """
 
 ROW_COUNT_CHECK = "row_count_matches_clickhouse"
+WINDOW_COUNT_CHECK = "windows_per_symbol"
+WINDOWS_PER_DAY = 8640
 
 
 def lake_root() -> Path:
@@ -84,6 +90,7 @@ def export_query(
 def export_day(
     client: Client, table: str, time_column: str, day: str, order_by: str
 ) -> dict[str, dict[str, int | str]]:
+    require_day_complete(client, table, time_column, day)
     query = TABLE_QUERY.format(table=table, time_column=time_column, order_by=order_by)
     symbols = symbols_for_day(client, table, time_column, day)
     return export_query(client, table, query, symbols, day)
@@ -94,6 +101,7 @@ def export_result(
     written: dict[str, dict[str, int | str]],
     count_query: str,
     day: str,
+    checks: Sequence[dg.AssetCheckResult] = (),
 ) -> dg.MaterializeResult:
     rows_written = 0
     for export in written.values():
@@ -106,12 +114,24 @@ def export_result(
     )
     return dg.MaterializeResult(
         metadata={"rows": rows_written, "exports": written},
-        check_results=[check],
+        check_results=[check, *checks],
     )
 
 
 def table_count_query(table: str, time_column: str) -> str:
     return f"SELECT count() FROM {table} FINAL WHERE toDate({time_column}) = {{day:Date}}"
+
+
+def window_count_check(written: dict[str, dict[str, int | str]]) -> dg.AssetCheckResult:
+    windows = {}
+    for key, export in written.items():
+        windows[key] = int(export["rows"])
+    return dg.AssetCheckResult(
+        check_name=WINDOW_COUNT_CHECK,
+        passed=bool(windows) and set(windows.values()) == {WINDOWS_PER_DAY},
+        severity=dg.AssetCheckSeverity.WARN,
+        metadata={"expected": WINDOWS_PER_DAY, **windows},
+    )
 
 
 def row_count_check(asset_name: str) -> list[dg.AssetCheckSpec]:
@@ -164,7 +184,12 @@ def lake_spreads(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
-    check_specs=row_count_check("lake_features"),
+    check_specs=[
+        *row_count_check("lake_features"),
+        dg.AssetCheckSpec(
+            WINDOW_COUNT_CHECK, asset="lake_features", partitions_def=daily_partitions
+        ),
+    ],
 )
 def lake_features(
     context: dg.AssetExecutionContext, clickhouse: ClickHouseResource
@@ -172,7 +197,8 @@ def lake_features(
     client = clickhouse.get_client()
     day = context.partition_key
     written = export_day(client, "features_10s", "window_start", day, "window_start")
-    return export_result(client, written, table_count_query("features_10s", "window_start"), day)
+    count_query = table_count_query("features_10s", "window_start")
+    return export_result(client, written, count_query, day, [window_count_check(written)])
 
 
 @dg.asset(
@@ -186,6 +212,7 @@ def lake_bars(
 ) -> dg.MaterializeResult:
     client = clickhouse.get_client()
     day = context.partition_key
+    require_day_complete(client, "trades", "exchange_ts", day)
     symbols = symbols_for_day(client, "trades", "exchange_ts", day)
     written = export_query(client, "bars_1m", BARS_QUERY, symbols, day)
     count_query = """

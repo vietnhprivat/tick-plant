@@ -14,6 +14,7 @@ from tickplant_orchestration.lake import (
 from tickplant_orchestration.model import ridge_model
 from tickplant_orchestration.resources import ClickHouseResource
 
+lake_retry_policy = dg.RetryPolicy(max_retries=3, delay=600)
 lake_daily = dg.define_asset_job(
     "lake_daily",
     selection=[
@@ -25,8 +26,38 @@ lake_daily = dg.define_asset_job(
         lake_features,
         ridge_model,
     ],
+    op_retry_policy=lake_retry_policy,
+)
+lake_rebuild = dg.define_asset_job(
+    "lake_rebuild",
+    selection=[lake_trades, lake_bars],
+    op_retry_policy=lake_retry_policy,
 )
 instruments_daily = dg.define_asset_job("instruments_daily", selection=[instruments])
+
+
+@dg.sensor(job=lake_rebuild, default_status=dg.DefaultSensorStatus.RUNNING)
+def backfilled_days(context: dg.SensorEvaluationContext) -> dg.SensorResult:
+    records = context.instance.fetch_materializations(
+        trades_backfill.key, limit=100, cursor=context.cursor, ascending=True
+    )
+    exported = context.instance.get_materialized_partitions(lake_trades.key)
+    run_requests = []
+    for record in records.records:
+        materialization = record.asset_materialization
+        if materialization is None:
+            continue
+        days = materialization.metadata.get("days_inserted")
+        if not isinstance(days, dg.JsonMetadataValue) or days.data is None:
+            continue
+        for day in days.data:
+            if day == materialization.partition or day not in exported:
+                continue
+            run_requests.append(
+                dg.RunRequest(run_key=f"{record.storage_id}/{day}", partition_key=day)
+            )
+    return dg.SensorResult(run_requests=run_requests, cursor=records.cursor)
+
 
 defs = dg.Definitions(
     assets=[
@@ -40,7 +71,8 @@ defs = dg.Definitions(
         instruments,
     ],
     asset_checks=[no_trade_gaps],
-    jobs=[lake_daily, instruments_daily],
+    jobs=[lake_daily, lake_rebuild, instruments_daily],
+    sensors=[backfilled_days],
     schedules=[
         dg.build_schedule_from_partitioned_job(
             lake_daily,
