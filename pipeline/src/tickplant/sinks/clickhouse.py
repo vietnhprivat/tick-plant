@@ -6,7 +6,7 @@ from threading import Event
 
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, KafkaException
 from prometheus_client import Counter, Histogram, start_http_server
 
 from tickplant.kafka import stop_event
@@ -56,7 +56,10 @@ def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[t
         ROWS_INSERTED.labels(TABLES[model]).inc(len(rows))
         counts.append(f"{len(rows)} {TABLES[model]}")
         rows.clear()
-    consumer.commit(asynchronous=False)
+    try:
+        consumer.commit(asynchronous=False)
+    except KafkaException as error:
+        logger.warning("commit failed, retrying at the next flush: %s", error)
     logger.info("inserted %s", ", ".join(counts))
 
 

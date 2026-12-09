@@ -1,11 +1,12 @@
 import json
+import logging
 from collections import deque
 from threading import Event
 from typing import cast
 
 import pytest
 from clickhouse_connect.driver.client import Client
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, KafkaError, KafkaException
 from tickplant.models import Feature, Record, Trade
 from tickplant.sinks.clickhouse import TABLES, consume, to_row
 
@@ -90,6 +91,11 @@ class InterruptedMessage(FakeMessage):
         raise KeyboardInterrupt
 
 
+class UnparseableMessage(FakeMessage):
+    def value(self) -> bytes:
+        return b"not json"
+
+
 class FakeConsumer:
     def __init__(self, messages: list[FakeMessage], stopping: Event, stop_at: int) -> None:
         self.messages = deque(messages)
@@ -97,6 +103,7 @@ class FakeConsumer:
         self.stop_at = stop_at
         self.stored: dict[int, int] = {}
         self.committed: dict[int, int] = {}
+        self.failing_commits = 0
 
     def poll(self, timeout: float) -> FakeMessage | None:
         if not self.messages:
@@ -110,6 +117,9 @@ class FakeConsumer:
         self.stored[message.partition()] = message.offset() + 1
 
     def commit(self, asynchronous: bool) -> None:
+        if self.failing_commits:
+            self.failing_commits -= 1
+            raise KafkaException(KafkaError(KafkaError.REBALANCE_IN_PROGRESS))
         self.committed.update(self.stored)
 
 
@@ -120,6 +130,11 @@ class FakeClient:
     def insert(self, table: str, rows: list[tuple], column_names: list[str]) -> None:
         for row in rows:
             self.trade_ids.append(row[2])
+
+
+class FailingClient(FakeClient):
+    def insert(self, table: str, rows: list[tuple], column_names: list[str]) -> None:
+        raise RuntimeError("clickhouse is down")
 
 
 def run_sink(consumer: FakeConsumer, client: FakeClient) -> None:
@@ -151,3 +166,41 @@ def test_interrupt_after_poll_never_commits_past_the_unbuffered_message() -> Non
 
     assert client.trade_ids == ["0", "1", "2"]
     assert consumer.committed == {0: 3}
+
+
+def test_failed_insert_propagates_without_committing() -> None:
+    consumer = FakeConsumer([FakeMessage(0, 0), FakeMessage(0, 1)], Event(), stop_at=1)
+
+    with pytest.raises(RuntimeError):
+        run_sink(consumer, FailingClient())
+
+    assert consumer.committed == {}
+
+
+def test_unparseable_message_is_skipped_and_its_offset_committed() -> None:
+    messages = [FakeMessage(0, 0), UnparseableMessage(1, 0), FakeMessage(0, 1)]
+    consumer = FakeConsumer(messages, Event(), stop_at=1)
+    client = FakeClient()
+
+    run_sink(consumer, client)
+
+    assert client.trade_ids == ["0", "1"]
+    assert consumer.committed == {0: 2, 1: 1}
+
+
+def test_failed_commit_is_logged_and_retried_at_the_next_flush(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    messages = []
+    for offset in range(5):
+        messages.append(FakeMessage(0, offset))
+    consumer = FakeConsumer(messages, Event(), stop_at=4)
+    consumer.failing_commits = 1
+    client = FakeClient()
+
+    with caplog.at_level(logging.WARNING):
+        run_sink(consumer, client)
+
+    assert client.trade_ids == ["0", "1", "2", "3", "4"]
+    assert consumer.committed == {0: 5}
+    assert "commit failed, retrying at the next flush" in caplog.text

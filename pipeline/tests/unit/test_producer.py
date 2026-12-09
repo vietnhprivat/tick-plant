@@ -1,13 +1,12 @@
 import asyncio
 import logging
-import os
 import signal
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+import tickplant.producer.main as producer_main
 from tickplant.models import Trade
-from tickplant.producer import main
 from tickplant.producer.main import is_new_trade
 from tickplant.venues import coinbase
 
@@ -59,17 +58,18 @@ def test_sigterm_stops_between_websocket_messages_and_flushes(
         return producers[-1]
 
     async def stream(symbols: list[str], url: str) -> AsyncIterator[tuple[str, int]]:
-        os.kill(os.getpid(), signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+        signal.raise_signal(signal.SIGTERM)
         yield (FIXTURES / "market_trades.json").read_text(), 0
         await asyncio.sleep(60)
         yield (FIXTURES / "ticker.json").read_text(), 0
 
-    monkeypatch.setattr(main, "Producer", make_producer)
-    monkeypatch.setattr(main, "last_trade_ids_in_kafka", lambda servers, topic: {})
+    monkeypatch.setattr(producer_main, "Producer", make_producer)
+    monkeypatch.setattr(producer_main, "last_trade_ids_in_kafka", lambda servers, topic: {})
     monkeypatch.setattr(coinbase, "stream", stream)
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(main.run())
+        asyncio.run(producer_main.run())
 
     assert producers[0].queued == []
     assert producers[0].delivered == ["md.trades", "md.trades"]
