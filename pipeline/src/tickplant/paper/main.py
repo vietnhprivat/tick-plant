@@ -10,11 +10,17 @@ from prometheus_client import Counter, Gauge, start_http_server
 
 from tickplant.kafka import commit, raise_on_error, read_values, stop_event
 from tickplant.models import PaperFill, Signal, Trade, from_json
+from tickplant.timing import (
+    DEFAULT_THRESHOLD,
+    SECOND_NS,
+    fill_after,
+    is_late,
+    target_direction,
+)
 
 logger = logging.getLogger(__name__)
 
 STRATEGY = "threshold"
-SECOND_NS = 1_000_000_000
 TRADE_BUFFER_NS = 15 * 60 * SECOND_NS
 
 FILLS = Counter("tickplant_paper_fills_total", "Paper fills", ["strategy", "signal", "symbol"])
@@ -32,14 +38,6 @@ class Book:
     last_window_start: int = 0
     queue: deque[Signal] = field(default_factory=deque)
     trades: deque[Trade] = field(default_factory=deque)
-
-
-def target_direction(predicted_return: float, threshold: float) -> int:
-    if predicted_return > threshold:
-        return 1
-    if predicted_return < -threshold:
-        return -1
-    return 0
 
 
 def direction_of(position: float) -> int:
@@ -67,16 +65,13 @@ def restore_books(fills: list[PaperFill], signal_name: str) -> dict[str, Book]:
 
 
 class PaperTrader:
-    def __init__(
-        self, signal_name: str, threshold: float, latency_ns: int, books: dict[str, Book]
-    ) -> None:
+    def __init__(self, signal_name: str, threshold: float, books: dict[str, Book]) -> None:
         self.signal_name = signal_name
         self.threshold = threshold
-        self.latency_ns = latency_ns
         self.books = books
 
     def fill_time(self, signal: Signal) -> int:
-        return signal.available_ts + self.latency_ns
+        return fill_after(signal.window_start, signal.emitted_ts)
 
     def on_signal(self, signal: Signal) -> list[PaperFill]:
         if signal.signal != self.signal_name:
@@ -86,6 +81,10 @@ class PaperTrader:
             SIGNALS_SKIPPED.labels("replayed").inc()
             return []
         book.last_window_start = signal.window_start
+        if is_late(signal.window_start, signal.emitted_ts):
+            SIGNALS_SKIPPED.labels("late").inc()
+            logger.debug("%s signal at %d is late", signal.symbol, signal.window_start)
+            return []
         book.queue.append(signal)
         if len(book.queue) > 1:
             return []
@@ -158,7 +157,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
-    for reason in ["replayed", "stale", "unparseable"]:
+    for reason in ["replayed", "late", "stale", "unparseable"]:
         SIGNALS_SKIPPED.labels(reason)
     bootstrap_servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     group_id = os.environ.get("KAFKA_GROUP_ID", "paper-trader")
@@ -166,8 +165,7 @@ def main() -> None:
     trades_topic = os.environ.get("KAFKA_TOPIC_TRADES", "md.trades")
     fills_topic = os.environ.get("KAFKA_TOPIC_FILLS", "paper.fills")
     signal_name = os.environ.get("PAPER_SIGNAL", "ridge_1m")
-    threshold = float(os.environ.get("PAPER_THRESHOLD", "0.0002"))
-    latency_ns = int(float(os.environ.get("PAPER_LATENCY_SECONDS", "5")) * SECOND_NS)
+    threshold = float(os.environ.get("PAPER_THRESHOLD") or DEFAULT_THRESHOLD)
     symbols = os.environ.get("SYMBOLS", "BTC-USD,ETH-USD").split(",")
     for symbol in symbols:
         FILLS.labels(STRATEGY, signal_name, symbol)
@@ -180,7 +178,7 @@ def main() -> None:
     for symbol, book in books.items():
         POSITION.labels(STRATEGY, signal_name, symbol).set(book.position)
         logger.info("%s resuming at position %.8f", symbol, book.position)
-    trader = PaperTrader(signal_name, threshold, latency_ns, books)
+    trader = PaperTrader(signal_name, threshold, books)
 
     consumer = Consumer(
         {

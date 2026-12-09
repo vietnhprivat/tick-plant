@@ -3,6 +3,7 @@ import threading
 
 import polars as pl
 import streamlit as st
+from tickplant.timing import COINBASE_TAKER_FEE, DEFAULT_THRESHOLD
 from tickplant_quant.backtest import BacktestResult, run_backtest
 from tickplant_quant.signals import model_signal_source, placeholder_mean_reversion_signal
 
@@ -113,9 +114,11 @@ def render() -> None:
         format_func=model_label,
         disabled=signal != RIDGE,
     )
-    threshold_bps = bottom[1].number_input("Threshold (bps)", 0.0, 100.0, 2.0, 0.5)
+    threshold_bps = bottom[1].number_input(
+        "Threshold (bps)", 0.0, 100.0, DEFAULT_THRESHOLD / BASIS_POINT, 0.5
+    )
     latency_ms = bottom[2].number_input("Latency (ms)", 0, 60_000, 0, 50)
-    fees = bottom[3].toggle("Coinbase taker fee (0.6%)")
+    fees = bottom[3].toggle(f"Coinbase taker fee ({COINBASE_TAKER_FEE:.1%})")
     if len(period) != 2 or not symbols:
         st.info("Pick a start and end date and at least one symbol.")
         return

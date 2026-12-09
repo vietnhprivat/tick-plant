@@ -32,7 +32,7 @@ def render() -> None:
     st.caption(
         f"Trained on the UTC day {model.trained_on}, target {model.target}, ridge alpha "
         f"{model.alpha}, transforms {', '.join(transforms) or 'none'}. Out-of-sample scores "
-        "are on the day's last 20%, from a fit on the rows before it less the final 60 s."
+        "are on the day's last 20%, from a fit on the earlier rows whose labels end before it."
     )
 
     st.subheader("Standardized coefficients")

@@ -59,6 +59,8 @@ def lake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         [
             (datetime.time(0, 0), 0.3),
             (datetime.time(0, 0, 10), None),
+            (datetime.time(0, 59, 30), 0.5),
+            (datetime.time(0, 59, 40), 0.5),
             (datetime.time(23, 59, 50), 0.4),
         ],
     )
@@ -69,27 +71,33 @@ def stamps(frame: pl.DataFrame) -> list[datetime.datetime]:
     return frame["ts"].to_list()
 
 
-def test_signals_are_stamped_15_seconds_after_window_start_within_the_requested_days(
+def test_signals_are_stamped_20_seconds_after_window_start_within_the_requested_days(
     lake: Path,
 ) -> None:
     signals = model_signal_source(None)("BTC-USD", DAY, DAY)
 
     assert stamps(signals) == [
-        datetime.datetime(2026, 12, 9, 0, 0, 5, tzinfo=datetime.UTC),
-        datetime.datetime(2026, 12, 9, 0, 0, 15, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 12, 9, 0, 0, 10, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 12, 9, 0, 0, 20, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 12, 9, 0, 59, 50, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 12, 9, 1, 0, tzinfo=datetime.UTC),
     ]
 
 
-def test_newest_model_trained_before_each_window_day_is_used(lake: Path) -> None:
+def test_model_d_minus_1_takes_over_from_d_minus_2_at_one_in_the_morning(lake: Path) -> None:
     signals = model_signal_source(None)("BTC-USD", DAY, DAY)
 
-    assert signals["predicted_return"].to_list() == pytest.approx([1.0 + 0.4, 2.0 + 0.6])
+    assert signals["predicted_return"].to_list() == pytest.approx(
+        [1.0 + 0.4, 1.0 + 0.6, 1.0 + 1.0, 2.0 + 1.0]
+    )
 
 
 def test_a_chosen_model_date_predicts_every_row(lake: Path) -> None:
     signals = model_signal_source(datetime.date(2026, 12, 9))("BTC-USD", DAY, DAY)
 
-    assert signals["predicted_return"].to_list() == pytest.approx([3.0 + 0.4, 3.0 + 0.6])
+    assert signals["predicted_return"].to_list() == pytest.approx(
+        [3.0 + 0.4, 3.0 + 0.6, 3.0 + 1.0, 3.0 + 1.0]
+    )
 
 
 def test_a_missing_model_date_raises(lake: Path) -> None:

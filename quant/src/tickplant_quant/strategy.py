@@ -8,6 +8,7 @@ from nautilus_trader.model.data import DataType
 from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
+from tickplant.timing import target_direction
 
 from tickplant_quant.signals import SIGNAL_CLIENT_ID, Signal
 
@@ -17,14 +18,6 @@ class ThresholdStrategyConfig(StrategyConfig, frozen=True):
     threshold: float
     notional: Decimal = Decimal(1)
     equity_interval_seconds: int = 60
-
-
-def target_direction(predicted_return: float, threshold: float) -> int:
-    if predicted_return > threshold:
-        return 1
-    if predicted_return < -threshold:
-        return -1
-    return 0
 
 
 def position_direction(quantity: Decimal) -> int:

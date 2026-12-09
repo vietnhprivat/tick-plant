@@ -36,26 +36,22 @@ def feature_table(offsets: list[int], mids: list[float]) -> pa.Table:
     return pa.table(columns)
 
 
-def test_labels_join_exactly_sixty_seconds_ahead_and_drop_missing_windows() -> None:
-    offsets = [0, 10, 20, 60, 80, 140]
-    mids = [100.0, 200.0, 50.0, 110.0, 40.0, 60.0]
+def test_labels_run_from_the_row_10_seconds_on_to_the_row_70_seconds_on() -> None:
+    offsets = [0, 10, 20, 30, 70, 80, 90]
+    mids = [1.0, 100.0, 200.0, 200.0, 110.0, 0.0, 50.0]
     labeled = with_labels(feature_table(offsets, mids))
-    assert labeled.column("window_start").to_pylist() == [
-        START,
-        START + 20 * SECOND,
-        START + 80 * SECOND,
-    ]
-    assert labeled.column(TARGET).to_pylist() == pytest.approx([0.1, -0.2, 0.5])
+    assert labeled.column("window_start").to_pylist() == [START, START + 20 * SECOND]
+    assert labeled.column(TARGET).to_pylist() == pytest.approx([0.1, -0.75])
 
 
 def test_labels_drop_null_infinite_and_nonpositive_mid_rows() -> None:
-    table = feature_table(
-        [0, 10, 20, 30, 60, 70, 80, 90], [100.0, 100.0, 100.0, 100.0, 101.0, 102.0, 0.0, 103.0]
-    )
+    mids = [100.0, 100.0, 100.0, 100.0, 100.0, 101.0, 0.0, 102.0, 103.0]
+    table = feature_table([0, 10, 20, 30, 40, 70, 80, 90, 100], mids)
     index = table.schema.get_field_index("return_5m")
-    values = pa.array([None, 1.0, 1.0, float("inf"), 1.0, 1.0, 1.0, 1.0], pa.float64())
-    labeled = with_labels(table.set_column(index, "return_5m", values))
-    assert labeled.column("window_start").to_pylist() == [START + 10 * SECOND]
+    values = [None, 1.0, float("inf"), 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    labeled = with_labels(table.set_column(index, "return_5m", pa.array(values, pa.float64())))
+    assert labeled.column("window_start").to_pylist() == [START + 30 * SECOND]
+    assert labeled.column(TARGET).to_pylist() == pytest.approx([103.0 / 100.0 - 1])
 
 
 def labeled_table(rows: int) -> pa.Table:
@@ -113,7 +109,7 @@ def test_holdout_model_is_purged_before_the_split(monkeypatch) -> None:
     monkeypatch.setattr(model_module, "fit", recording_fit)
     features, labels = to_arrays(labeled_table(1000))
     train(features, labels, 1.0)
-    assert PURGE_ROWS == 6
+    assert PURGE_ROWS == 7
     assert fitted_rows == [800 - PURGE_ROWS, 1000]
 
 

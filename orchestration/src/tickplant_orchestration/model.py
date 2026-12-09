@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 from scipy.stats import spearmanr
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
+from tickplant.timing import LABEL_END_OFFSET_NS, WINDOW_NS, tradable_returns
 from tickplant.venues.coinbase import VENUE
 
 from tickplant_orchestration.backfill import daily_partitions
@@ -31,10 +32,7 @@ FEATURES = [
 ]
 TRANSFORMS = {"trade_count": "log1p", "volume": "log1p"}
 TARGET = "mid_return_60s"
-SECOND_NS = 1_000_000_000
-WINDOW_NS = 10 * SECOND_NS
-HORIZON_NS = 60 * SECOND_NS
-PURGE_ROWS = HORIZON_NS // WINDOW_NS
+PURGE_ROWS = LABEL_END_OFFSET_NS // WINDOW_NS
 TRAIN_FRACTION = 0.8
 MINIMUM_ROWS = 500
 
@@ -52,29 +50,18 @@ def column_values(table: pa.Table, name: str) -> np.ndarray:
 
 
 def with_labels(table: pa.Table) -> pa.Table:
-    """Label each 10 s window with the mid return over the next 60 s.
+    """Label each 10 s window with the mid return over the 60 s after its signal is tradable.
 
-    `mid` is the last mid inside [window_start, window_start + 10 s), so a row is known at
-    window_start + 10 s. The label is mid(window_start + 60 s) / mid(window_start) - 1: from the
-    moment the features are known to the end of the window exactly 60 s later, with no overlap.
-    The future row is found by an exact join on window_start + 60 s, so rows whose future window
-    is missing are dropped, as are rows without a positive mid or with a non-finite feature or
-    label.
+    The label is tickplant.timing.tradable_returns: from the mid at window_start +
+    SIGNAL_DELAY to the mid 60 s later, by exact joins on later rows, so it covers what a fill
+    at window_start + SIGNAL_DELAY could earn. Rows whose label rows are missing are dropped,
+    as are rows with a non-finite feature.
     """
-    table = table.filter(pa.array(column_values(table, "mid") > 0))
     window_start = table.column("window_start").cast(pa.int64())
-    current = table.select(["mid", *FEATURES]).append_column("window_start", window_start)
-    future = pa.table(
-        {
-            "window_start": pa.array(window_start.to_numpy() - HORIZON_NS),
-            "future_mid": table.column("mid"),
-        }
-    )
-    joined = current.join(future, "window_start", join_type="inner")
-    label = column_values(joined, "future_mid") / column_values(joined, "mid") - 1
-    labeled = joined.append_column(TARGET, pa.array(label)).select(
-        ["window_start", *FEATURES, TARGET]
-    )
+    mids = column_values(table, "mid").tolist()
+    label = np.array(tradable_returns(window_start.to_pylist(), mids))
+    labeled = table.select(FEATURES).add_column(0, "window_start", window_start)
+    labeled = labeled.append_column(TARGET, pa.array(label))
     finite = np.isfinite(label)
     for name in FEATURES:
         finite &= np.isfinite(column_values(labeled, name))

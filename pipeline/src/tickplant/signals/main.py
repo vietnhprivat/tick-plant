@@ -11,13 +11,13 @@ from confluent_kafka import Consumer, Producer
 from prometheus_client import Counter, Gauge, start_http_server
 
 from tickplant.kafka import commit, raise_on_error, stop_event
-from tickplant.model import Model, latest_model, predict
+from tickplant.model import Model, model_cutoff, model_in_effect, predict
 from tickplant.models import Feature, Signal, from_json
+from tickplant.timing import SECOND_NS, SIGNAL_DELAY_NS, WINDOW_NS
 
 logger = logging.getLogger(__name__)
 
 SIGNAL_NAME = "ridge_1m"
-WINDOW_NS = 10_000_000_000
 RESCAN_SECONDS = 60
 SKIP_REASONS = ["unparseable", "no_model", "null_features", "predict_error", "non_finite"]
 
@@ -49,24 +49,26 @@ class ModelCache:
         self.models_root = models_root
         self.entries: dict[tuple[str, date], CacheEntry] = {}
 
-    def get(self, symbol: str, day: date) -> Model | None:
-        entry = self.entries.get((symbol, day))
+    def get(self, symbol: str, at: datetime) -> Model | None:
+        cutoff = model_cutoff(at)
+        entry = self.entries.get((symbol, cutoff))
         if entry is not None and time.monotonic() < entry.expires:
             return entry.model
         previous = entry.model if entry is not None else None
         try:
-            model = latest_model(self.models_root, symbol, day)
+            model = model_in_effect(self.models_root, symbol, at)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            logger.error("keeping the previous %s model for %s: %r", symbol, day, error)
+            logger.error("keeping the previous %s model for %s: %r", symbol, cutoff, error)
             model = previous
         if model is not None and (previous is None or previous.trained_on != model.trained_on):
-            logger.info("%s on %s uses the model trained on %s", symbol, day, model.trained_on)
-        self.entries[(symbol, day)] = CacheEntry(model, time.monotonic() + RESCAN_SECONDS)
+            logger.info("%s from %s uses the model trained on %s", symbol, at, model.trained_on)
+        self.entries[(symbol, cutoff)] = CacheEntry(model, time.monotonic() + RESCAN_SECONDS)
         return model
 
 
-def utc_date(timestamp_ns: int) -> date:
-    return datetime.fromtimestamp(timestamp_ns // 1_000_000_000, UTC).date()
+def signal_time(window_start: int) -> datetime:
+    """When a row's signal counts as tradable, the time its model is chosen at."""
+    return datetime.fromtimestamp((window_start + SIGNAL_DELAY_NS) // SECOND_NS, UTC)
 
 
 def to_signal(feature: Feature, model: Model, emitted_ts: int) -> Signal:
@@ -149,7 +151,7 @@ def main() -> None:
                 ROWS_SKIPPED.labels("unparseable").inc()
                 logger.error("skipping feature at offset %s: %r %r", message.offset(), error, value)
                 continue
-            model = models.get(feature.symbol, utc_date(feature.window_start))
+            model = models.get(feature.symbol, signal_time(feature.window_start))
             if model is None:
                 ROWS_SKIPPED.labels("no_model").inc()
                 continue

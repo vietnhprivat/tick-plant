@@ -2,7 +2,6 @@ import math
 
 import polars as pl
 
-COINBASE_TAKER_FEE = 0.006
 LEDGER_SCHEMA = {
     "fill_ts": pl.Datetime("ns", "UTC"),
     "symbol": pl.String,

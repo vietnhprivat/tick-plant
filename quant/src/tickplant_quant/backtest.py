@@ -22,6 +22,7 @@ from nautilus_trader.model.enums import (
 from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.objects import Currency, Money
 from nautilus_trader.model.position import Position
+from tickplant.timing import COINBASE_TAKER_FEE, DEFAULT_THRESHOLD
 
 from tickplant_quant.catalog import (
     DAY_NANOSECONDS,
@@ -41,7 +42,6 @@ from tickplant_quant.signals import (
 )
 from tickplant_quant.strategy import ThresholdStrategy, ThresholdStrategyConfig
 
-COINBASE_TAKER_FEE = Decimal("0.006")
 STARTING_BALANCE = 1_000
 MINUTES_PER_YEAR = 365 * 24 * 60
 MINIMUM_TRADES_FOR_CI = 30
@@ -223,7 +223,7 @@ def run_backtest(
     end_date: datetime.date,
     symbols: list[str],
     signal_source: SignalSource = placeholder_mean_reversion_signal,
-    threshold: float = 0.0002,
+    threshold: float = DEFAULT_THRESHOLD,
     fees: bool = False,
     trades: bool = False,
     latency_ns: int = 0,
@@ -283,7 +283,7 @@ def main() -> None:
     parser.add_argument("--start", type=datetime.date.fromisoformat, required=True)
     parser.add_argument("--end", type=datetime.date.fromisoformat, required=True)
     parser.add_argument("--symbols", nargs="+", default=["BTC-USD", "ETH-USD"])
-    parser.add_argument("--threshold", type=float, default=0.0002)
+    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--fees", action="store_true")
     parser.add_argument("--trades", action="store_true")
     parser.add_argument("--latency-ns", type=int, default=0)

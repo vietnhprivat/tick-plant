@@ -12,7 +12,12 @@ def at(seconds: float) -> int:
     return START + int(seconds * SECOND)
 
 
-def signal(window_seconds: int, predicted_return: float, name: str = "ridge_1m") -> Signal:
+def signal(
+    window_seconds: int,
+    predicted_return: float,
+    name: str = "ridge_1m",
+    emitted_after: float = 16,
+) -> Signal:
     window_start = at(window_seconds)
     return Signal(
         venue="coinbase",
@@ -22,7 +27,7 @@ def signal(window_seconds: int, predicted_return: float, name: str = "ridge_1m")
         available_ts=window_start + 10 * SECOND,
         predicted_return=predicted_return,
         model_date="2026-12-08",
-        emitted_ts=window_start + 15 * SECOND,
+        emitted_ts=window_start + int(emitted_after * SECOND),
     )
 
 
@@ -31,14 +36,14 @@ def trade(seconds: float, price: float, trade_id: str = "1") -> Trade:
 
 
 def trader(books: dict[str, Book] | None = None) -> PaperTrader:
-    return PaperTrader("ridge_1m", 0.0005, 5 * SECOND, books or {})
+    return PaperTrader("ridge_1m", 0.0005, books or {})
 
 
-def test_signal_fills_at_first_buffered_trade_after_available_ts_plus_latency() -> None:
+def test_signal_fills_at_first_buffered_trade_from_window_start_plus_signal_delay() -> None:
     paper = trader()
-    assert paper.on_trade(trade(14.9, 100.0, "1")) == []
-    assert paper.on_trade(trade(15, 50.0, "2")) == []
-    assert paper.on_trade(trade(16, 200.0, "3")) == []
+    assert paper.on_trade(trade(19.9, 100.0, "1")) == []
+    assert paper.on_trade(trade(20, 50.0, "2")) == []
+    assert paper.on_trade(trade(21, 200.0, "3")) == []
 
     fills = paper.on_signal(signal(0, 0.001))
 
@@ -48,7 +53,7 @@ def test_signal_fills_at_first_buffered_trade_after_available_ts_plus_latency() 
             symbol="BTC-USD",
             strategy="threshold",
             signal="ridge_1m",
-            fill_ts=at(15),
+            fill_ts=at(20),
             trade_id="2",
             side="buy",
             quantity=0.02,
@@ -63,14 +68,14 @@ def test_signal_fills_at_first_buffered_trade_after_available_ts_plus_latency() 
 def test_queued_signal_waits_for_a_trade_at_its_fill_time() -> None:
     paper = trader()
     assert paper.on_signal(signal(0, -0.001)) == []
-    assert paper.on_trade(trade(14.9, 100.0)) == []
+    assert paper.on_trade(trade(19.9, 100.0)) == []
 
-    fills = paper.on_trade(trade(17, 100.0))
+    fills = paper.on_trade(trade(22, 100.0))
 
     assert [(fill.side, fill.quantity, fill.position_after) for fill in fills] == [
         ("sell", 0.01, -0.01)
     ]
-    assert paper.on_trade(trade(18, 100.0)) == []
+    assert paper.on_trade(trade(23, 100.0)) == []
 
 
 def test_signals_read_ahead_of_trades_each_fill_in_order() -> None:
@@ -80,23 +85,23 @@ def test_signals_read_ahead_of_trades_each_fill_in_order() -> None:
     paper.on_signal(signal(20, 0.001))
 
     fills = []
-    for seconds in [15, 25, 35]:
+    for seconds in [20, 30, 40]:
         fills.extend(paper.on_trade(trade(seconds, 100.0, str(seconds))))
 
     sides = []
     for fill in fills:
         sides.append((fill.trade_id, fill.side, fill.quantity, fill.position_after))
     assert sides == [
-        ("15", "buy", 0.01, 0.01),
-        ("25", "sell", 0.02, -0.01),
-        ("35", "buy", 0.02, 0.01),
+        ("20", "buy", 0.01, 0.01),
+        ("30", "sell", 0.02, -0.01),
+        ("40", "buy", 0.02, 0.01),
     ]
 
 
 def test_flip_closes_and_opens_in_one_fill() -> None:
     paper = trader({"BTC-USD": Book(position=0.01, last_window_start=at(0))})
 
-    fills = paper.on_signal(signal(10, -0.002)) + paper.on_trade(trade(25, 200.0))
+    fills = paper.on_signal(signal(10, -0.002)) + paper.on_trade(trade(30, 200.0))
 
     assert len(fills) == 1
     assert fills[0].side == "sell"
@@ -108,7 +113,7 @@ def test_flip_closes_and_opens_in_one_fill() -> None:
 def test_closing_to_flat_sells_the_whole_position() -> None:
     paper = trader({"BTC-USD": Book(position=0.01, last_window_start=at(0))})
 
-    fills = paper.on_signal(signal(10, 0.0)) + paper.on_trade(trade(25, 120.0))
+    fills = paper.on_signal(signal(10, 0.0)) + paper.on_trade(trade(30, 120.0))
 
     assert [(fill.side, fill.quantity, fill.position_after) for fill in fills] == [
         ("sell", 0.01, 0.0)
@@ -154,14 +159,32 @@ def test_restored_book_ignores_replayed_signals_and_keeps_its_position() -> None
     assert paper.books["BTC-USD"].position == 0.01
 
 
-def test_first_signal_after_restart_fills_at_the_oldest_buffered_trade() -> None:
+def test_signal_emitted_after_window_start_plus_signal_delay_waits_for_its_emission() -> None:
+    paper = trader()
+    paper.on_trade(trade(20, 100.0, "20"))
+    paper.on_trade(trade(24, 100.0, "24"))
+
+    assert paper.on_signal(signal(0, 0.001, emitted_after=25)) == []
+    fills = paper.on_trade(trade(26, 100.0, "26"))
+
+    assert [fill.trade_id for fill in fills] == ["26"]
+
+
+def test_signal_replayed_after_an_outage_is_skipped_as_late() -> None:
     paper = trader()
     paper.on_trade(trade(40, 100.0, "40"))
-    paper.on_trade(trade(41, 100.0, "41"))
+    paper.on_trade(trade(300, 100.0, "300"))
 
-    fills = paper.on_signal(signal(0, 0.001))
+    assert paper.on_signal(signal(0, 0.001, emitted_after=299)) == []
+    assert paper.on_trade(trade(301, 100.0, "301")) == []
+    assert paper.books["BTC-USD"].queue == deque()
+    assert paper.books["BTC-USD"].last_window_start == at(0)
 
-    assert [fill.trade_id for fill in fills] == ["40"]
+    fills = paper.on_signal(signal(290, 0.001, emitted_after=11)) + paper.on_trade(
+        trade(310, 100.0, "310")
+    )
+
+    assert [fill.trade_id for fill in fills] == ["310"]
 
 
 def test_ignores_other_signals_and_non_positive_prices() -> None:
