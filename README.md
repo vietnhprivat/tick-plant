@@ -60,6 +60,22 @@ repository root, not the working directory:
 - `NAUTILUS_CATALOG_ROOT` (default `data/nautilus`): the Nautilus catalog built from the lake
 - `MODELS_ROOT` (default `data/models`): ridge models written by the Dagster `ridge_model` asset
 
+## Flink restarts
+
+Checkpoints are kept on cancel and failure. `make down` runs `make flink-stop` first, which
+stops each running job with a savepoint under `savepoints/<job>` in the `flink-checkpoints`
+volume. On `make up`, `flink/submit.sh` skips jobs that are not yet finished, cancelled or
+failed, and restores the others from the newest savepoint or retained checkpoint of the job ids
+recorded under `jobs/<job>`. It then deletes checkpoint and savepoint directories that are
+neither a running job's nor a restore point.
+
+The Table API cannot set operator uids, so Flink derives them from the job graph. A change
+that keeps the operator graph and state types, such as a different expression or threshold,
+restores fully. Restores pass `--allowNonRestoredState`, so state for operators that no longer
+exist is dropped. A change to an aggregation's state types fails on restore: delete
+`jobs/<job>` and `savepoints/<job>` in the volume to start that job fresh from its Kafka group
+offsets.
+
 ## App
 
 ```bash
