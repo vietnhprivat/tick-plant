@@ -42,3 +42,18 @@ def test_to_row_maps_flink_feature_message() -> None:
     assert row[:4] == ("coinbase", "ETH-USD", 1796779040000000000, 1428.96)
     assert row[10:12] == (44, 14)
     assert row[-1] == 1.0362221068982436e-5
+
+
+def test_to_row_keeps_null_feature_history() -> None:
+    message = (
+        b'{"venue":"coinbase","symbol":"BTC-USD","window_start":1796748260000000000,'
+        b'"mid":46383.525,"return_10s":null,"return_1m":null,"return_5m":null,'
+        b'"volatility_1m":null,"spread_bps":0.0021556860020852144,'
+        b'"size_imbalance":0.10623525987337647,"quote_count":47,"trade_count":0,'
+        b'"volume":0.0,"trade_imbalance":0.0,"vwap_distance":0.0}'
+    )
+
+    row = to_row(Feature, message)
+
+    assert row[4:8] == (None, None, None, None)
+    assert row[8] == 0.0021556860020852144

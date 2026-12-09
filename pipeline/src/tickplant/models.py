@@ -61,10 +61,10 @@ class Feature:
     symbol: str
     window_start: int
     mid: float
-    return_10s: float
-    return_1m: float
-    return_5m: float
-    volatility_1m: float
+    return_10s: float | None
+    return_1m: float | None
+    return_5m: float | None
+    volatility_1m: float | None
     spread_bps: float
     size_imbalance: float
     quote_count: int

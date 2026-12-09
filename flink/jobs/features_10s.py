@@ -1,5 +1,4 @@
-from pyflink.table import DataTypes, EnvironmentSettings, TableEnvironment
-from pyflink.table.expression import Expression
+from pyflink.table import DataTypes, EnvironmentSettings, Table, TableEnvironment
 from pyflink.table.expressions import call_sql, col, if_then_else, lit, null_of
 from pyflink.table.window import Over, OverWindow, Tumble
 
@@ -93,13 +92,19 @@ quotes = (
         col("bid_size").cast(DOUBLE).alias("bid_size_value"),
         col("ask_size").cast(DOUBLE).alias("ask_size_value"),
     )
-    .add_columns(((col("bid_value") + col("ask_value")) / 2).alias("mid"))
+    .where(
+        (col("bid_value") > 0)
+        & (col("ask_value") > 0)
+        & (col("bid_size_value") + col("ask_size_value") > 0)
+    )
     .select(
         col("venue"),
         col("symbol"),
         col("event_time"),
-        col("mid"),
-        ((col("ask_value") - col("bid_value")) / col("mid") * 10000).alias("spread_bps"),
+        ((col("bid_value") + col("ask_value")) / 2).alias("mid"),
+        (
+            (col("ask_value") - col("bid_value")) / (col("ask_value") + col("bid_value")) * 20000
+        ).alias("spread_bps"),
         (
             (col("bid_size_value") - col("ask_size_value"))
             / (col("bid_size_value") + col("ask_size_value"))
@@ -110,29 +115,18 @@ quotes = (
     )
 )
 
-trades = (
-    table_environment.from_path("trades")
-    .select(
-        col("venue"),
-        col("symbol"),
-        col("event_time"),
-        col("taker_side"),
-        col("price").cast(DOUBLE).alias("price_value"),
-        col("size").cast(DOUBLE).alias("size_value"),
-    )
-    .select(
-        col("venue"),
-        col("symbol"),
-        col("event_time"),
-        null_of(DOUBLE).alias("mid"),
-        null_of(DOUBLE).alias("spread_bps"),
-        null_of(DOUBLE).alias("size_imbalance"),
-        col("price_value").alias("price"),
-        col("size_value").alias("size"),
-        if_then_else(col("taker_side") == "buy", col("size_value"), -col("size_value")).alias(
-            "signed_size"
-        ),
-    )
+trades = table_environment.from_path("trades").select(
+    col("venue"),
+    col("symbol"),
+    col("event_time"),
+    null_of(DOUBLE).alias("mid"),
+    null_of(DOUBLE).alias("spread_bps"),
+    null_of(DOUBLE).alias("size_imbalance"),
+    col("price").cast(DOUBLE).alias("price"),
+    col("size").cast(DOUBLE).alias("size"),
+    if_then_else(
+        col("taker_side") == "buy", col("size").cast(DOUBLE), -col("size").cast(DOUBLE)
+    ).alias("signed_size"),
 )
 
 windows = (
@@ -155,58 +149,84 @@ windows = (
         col("price").last_value.alias("last_price"),
     )
     .where(col("quote_count") > 0)
+    .add_columns(
+        call_sql("UNIX_TIMESTAMP(CAST(window_begin AS STRING)) * 1000000000").alias("window_start")
+    )
 )
 
 
-def symbol_window(preceding: Expression, alias: str) -> OverWindow:
+def lookback(seconds: int) -> OverWindow:
     return (
         Over.partition_by(col("venue"), col("symbol"))
         .order_by(col("window_time"))
-        .preceding(preceding)
-        .alias(alias)
+        .preceding(lit(seconds).seconds)
+        .alias("lookback")
     )
 
 
+def add_return(table: Table, seconds: int, name: str) -> Table:
+    lag = lit(seconds * 1_000_000_000, DataTypes.BIGINT(nullable=False))
+    return (
+        table.over_window(lookback(seconds))
+        .select(
+            col("*"),
+            col("mid").first_value.over(col("lookback")).alias("previous_mid"),
+            col("window_start").first_value.over(col("lookback")).alias("previous_start"),
+        )
+        .add_columns(
+            if_then_else(
+                col("previous_start") == col("window_start") - lag,
+                col("mid") / col("previous_mid") - 1,
+                null_of(DOUBLE),
+            ).alias(name)
+        )
+        .drop_columns(col("previous_mid"), col("previous_start"))
+    )
+
+
+features = add_return(windows, 10, "return_10s")
 features = (
-    windows.over_window(symbol_window(lit(10).seconds, "last_10s"))
-    .select(col("*"), col("mid").first_value.over(col("last_10s")).alias("mid_10s_ago"))
-    .over_window(symbol_window(lit(1).minutes, "last_1m"))
+    features.over_window(lookback(50))
     .select(
         col("*"),
-        col("mid").first_value.over(col("last_1m")).alias("mid_1m_ago"),
-        col("mid").avg.over(col("last_1m")).alias("mean_mid_1m"),
-        (col("mid") * col("mid")).avg.over(col("last_1m")).alias("mean_squared_mid_1m"),
+        col("return_10s").count.over(col("lookback")).alias("return_count"),
+        col("return_10s").avg.over(col("lookback")).alias("mean_return"),
+        (col("return_10s") * col("return_10s"))
+        .avg.over(col("lookback"))
+        .alias("mean_squared_return"),
     )
-    .over_window(symbol_window(lit(5).minutes, "last_5m"))
-    .select(col("*"), col("mid").first_value.over(col("last_5m")).alias("mid_5m_ago"))
     .add_columns(
-        (col("mean_squared_mid_1m") - col("mean_mid_1m") * col("mean_mid_1m")).alias("variance_1m")
+        (col("mean_squared_return") - col("mean_return") * col("mean_return")).alias("variance")
     )
-    .select(
-        col("venue"),
-        col("symbol"),
-        call_sql("UNIX_TIMESTAMP(CAST(window_begin AS STRING)) * 1000000000").alias("window_start"),
-        col("mid"),
-        (col("mid") / col("mid_10s_ago") - 1).alias("return_10s"),
-        (col("mid") / col("mid_1m_ago") - 1).alias("return_1m"),
-        (col("mid") / col("mid_5m_ago") - 1).alias("return_5m"),
-        if_then_else(col("variance_1m") > 0, col("variance_1m").sqrt / col("mid"), lit(0.0)).alias(
-            "volatility_1m"
-        ),
-        col("spread_bps"),
-        col("size_imbalance"),
-        col("quote_count"),
-        col("trade_count"),
-        col("volume").if_null(0.0).alias("volume"),
-        if_then_else(col("trade_count") > 0, col("signed_volume") / col("volume"), lit(0.0)).alias(
-            "trade_imbalance"
-        ),
+    .add_columns(
         if_then_else(
-            col("trade_count") > 0,
-            col("last_price") * col("volume") / col("notional") - 1,
-            lit(0.0),
-        ).alias("vwap_distance"),
+            col("return_count") == 6,
+            if_then_else(col("variance") > 0, col("variance").sqrt, lit(0.0)),
+            null_of(DOUBLE),
+        ).alias("volatility_1m")
     )
 )
+features = add_return(features, 60, "return_1m")
+features = add_return(features, 300, "return_5m")
 
-features.execute_insert("features")
+features.select(
+    col("venue"),
+    col("symbol"),
+    col("window_start"),
+    col("mid"),
+    col("return_10s"),
+    col("return_1m"),
+    col("return_5m"),
+    col("volatility_1m"),
+    col("spread_bps"),
+    col("size_imbalance"),
+    col("quote_count"),
+    col("trade_count"),
+    col("volume").if_null(0.0).alias("volume"),
+    if_then_else(col("volume") > 0, col("signed_volume") / col("volume"), lit(0.0)).alias(
+        "trade_imbalance"
+    ),
+    if_then_else(
+        col("volume") > 0, col("last_price") * col("volume") / col("notional") - 1, lit(0.0)
+    ).alias("vwap_distance"),
+).execute_insert("features")
