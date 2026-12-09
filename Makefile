@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink signals paper-trader app clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down flink-stop reset logs topics producer consumer sink signals paper-trader app clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -28,7 +28,11 @@ deploy:
 	docker compose up -d --build --no-deps producer sink signals paper-trader dagster-code streamlit
 
 down:
+	-$(MAKE) flink-stop
 	docker compose down
+
+flink-stop:
+	docker compose run --rm --no-deps flink-submit bash /opt/flink/stop.sh
 
 reset:
 	docker compose down -v
