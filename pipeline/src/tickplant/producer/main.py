@@ -7,16 +7,28 @@ import signal
 from dataclasses import asdict
 
 from confluent_kafka import Consumer, KafkaError, Message, Producer, TopicPartition
+from prometheus_client import Counter, start_http_server
 
 from tickplant.models import Quote, Trade
 from tickplant.venues import coinbase
 
 logger = logging.getLogger(__name__)
 
+MESSAGES_PRODUCED = Counter(
+    "tickplant_producer_messages_produced_total", "Messages delivered to Kafka", ["topic"]
+)
+MISSED_TRADES = Counter("tickplant_producer_missed_trades_total", "Trades missed", ["symbol"])
+DELIVERY_ERRORS = Counter(
+    "tickplant_producer_delivery_errors_total", "Failed Kafka deliveries", ["topic"]
+)
+
 
 def on_delivery(error: KafkaError | None, message: Message) -> None:
     if error is not None:
+        DELIVERY_ERRORS.labels(message.topic()).inc()
         logger.error("delivery to %s failed: %s", message.topic(), error)
+        return
+    MESSAGES_PRODUCED.labels(message.topic()).inc()
 
 
 def is_new_trade(trade: Trade, last_trade_ids: dict[str, int]) -> bool:
@@ -26,6 +38,7 @@ def is_new_trade(trade: Trade, last_trade_ids: dict[str, int]) -> bool:
         return False
     if last_trade_id is not None and trade_id > last_trade_id + 1:
         missed = trade_id - last_trade_id - 1
+        MISSED_TRADES.labels(trade.symbol).inc(missed)
         logger.warning("%s missed %d trades after %d", trade.symbol, missed, last_trade_id)
     last_trade_ids[trade.symbol] = trade_id
     return True
@@ -84,6 +97,11 @@ async def run() -> None:
         Quote: os.environ.get("KAFKA_TOPIC_QUOTES", "md.quotes"),
         Trade: os.environ.get("KAFKA_TOPIC_TRADES", "md.trades"),
     }
+    for symbol in symbols:
+        MISSED_TRADES.labels(symbol)
+    for topic in topics.values():
+        MESSAGES_PRODUCED.labels(topic)
+        DELIVERY_ERRORS.labels(topic)
     bootstrap_servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     producer = Producer(
         {
@@ -117,6 +135,7 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run())
 

@@ -62,4 +62,4 @@ check-migrations:
 	bash infra/clickhouse/check_migrations.sh $(BASE)
 
 sink:
-	uv run python -m tickplant.sinks.clickhouse
+	METRICS_PORT=8001 uv run python -m tickplant.sinks.clickhouse

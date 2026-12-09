@@ -8,10 +8,17 @@ from dataclasses import astuple, fields
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
+from prometheus_client import Counter, Histogram, start_http_server
 
 from tickplant.models import Bar, Feature, Quote, Record, Spread, Trade
 
 logger = logging.getLogger(__name__)
+
+ROWS_INSERTED = Counter("tickplant_sink_rows_inserted_total", "Rows inserted", ["table"])
+MESSAGES_SKIPPED = Counter(
+    "tickplant_sink_messages_skipped_total", "Messages skipped as unparseable", ["topic"]
+)
+INSERT_SECONDS = Histogram("tickplant_sink_insert_seconds", "ClickHouse insert duration", ["table"])
 
 TABLES: dict[type[Record], str] = {
     Quote: "quotes",
@@ -33,7 +40,9 @@ def flush(client: Client, consumer: Consumer, buffers: dict[type[Record], list[t
         if not rows:
             continue
         columns = [field.name for field in fields(model)]
-        client.insert(TABLES[model], rows, column_names=columns)
+        with INSERT_SECONDS.labels(TABLES[model]).time():
+            client.insert(TABLES[model], rows, column_names=columns)
+        ROWS_INSERTED.labels(TABLES[model]).inc(len(rows))
         counts.append(f"{len(rows)} {TABLES[model]}")
         rows.clear()
     consumer.commit(asynchronous=False)
@@ -46,6 +55,7 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
     batch_size = int(os.environ.get("SINK_BATCH_SIZE", "1000"))
     flush_seconds = float(os.environ.get("SINK_FLUSH_SECONDS", "1"))
     models: dict[str, type[Record]] = {
@@ -73,6 +83,10 @@ def main() -> None:
     )
     consumer.subscribe(list(models))
 
+    for topic in models:
+        MESSAGES_SKIPPED.labels(topic)
+    for table in TABLES.values():
+        ROWS_INSERTED.labels(table)
     buffers: dict[type[Record], list[tuple]] = {model: [] for model in TABLES}
     pending = 0
     next_flush = time.monotonic() + flush_seconds
@@ -99,6 +113,7 @@ def main() -> None:
             try:
                 row = to_row(model, value)
             except (ValueError, KeyError, TypeError) as error:
+                MESSAGES_SKIPPED.labels(topic).inc()
                 logger.error(
                     "skipping %s[%s]@%s: %r %r",
                     topic,
