@@ -103,3 +103,8 @@ def test_no_model_in_effect_before_the_first_one_or_for_another_symbol(tmp_path:
     assert model_in_effect(tmp_path, "BTC-USD", datetime(2026, 12, 9, 0, 30, tzinfo=UTC)) is None
     assert model_in_effect(tmp_path, "SOL-USD", datetime(2026, 12, 12, tzinfo=UTC)) is None
     assert model_cutoff(datetime(2026, 12, 9, 2, tzinfo=UTC)) == date(2026, 12, 8)
+
+
+def test_model_cutoff_rejects_a_naive_time() -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        model_cutoff(datetime.fromisoformat("2026-12-09T02:00"))

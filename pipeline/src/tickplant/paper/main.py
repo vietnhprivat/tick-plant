@@ -105,26 +105,28 @@ class PaperTrader:
         return self.execute_ready(book, trade)
 
     def execute_ready(self, book: Book, trade: Trade) -> list[PaperFill]:
-        fills = []
+        """Trade towards the latest signal ready at this trade; earlier ready ones are moot."""
+        signal = None
         while book.queue and self.fill_time(book.queue[0]) <= trade.exchange_ts:
             signal = book.queue.popleft()
-            fill_time = self.fill_time(signal)
-            if book.trades[-1].exchange_ts - fill_time > TRADE_BUFFER_NS:
-                SIGNALS_SKIPPED.labels("stale").inc()
-                logger.debug("%s signal at %d is stale", signal.symbol, signal.window_start)
-                continue
-            if trade is book.trades[0] and trade.exchange_ts > fill_time:
-                logger.warning(
-                    "%s trades at %d are not buffered, filling at %d",
-                    signal.symbol,
-                    fill_time,
-                    trade.exchange_ts,
-                )
-            fill = self.execute(book, signal, trade)
-            if fill is None:
-                continue
-            fills.append(fill)
-        return fills
+        if signal is None:
+            return []
+        fill_time = self.fill_time(signal)
+        if book.trades[-1].exchange_ts - fill_time > TRADE_BUFFER_NS:
+            SIGNALS_SKIPPED.labels("stale").inc()
+            logger.debug("%s signal at %d is stale", signal.symbol, signal.window_start)
+            return []
+        if trade is book.trades[0] and trade.exchange_ts > fill_time:
+            logger.warning(
+                "%s trades at %d are not buffered, filling at %d",
+                signal.symbol,
+                fill_time,
+                trade.exchange_ts,
+            )
+        fill = self.execute(book, signal, trade)
+        if fill is None:
+            return []
+        return [fill]
 
     def execute(self, book: Book, signal: Signal, trade: Trade) -> PaperFill | None:
         direction = target_direction(signal.predicted_return, self.threshold)

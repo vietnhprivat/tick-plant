@@ -49,6 +49,8 @@ def load_model(path: Path) -> Model:
 
 def model_cutoff(at: datetime) -> date:
     """Newest trained_on date in effect at the UTC time `at`: D - 1 from D 01:00, else D - 2."""
+    if at.tzinfo is None:
+        raise ValueError(f"model_cutoff needs a timezone-aware time, got {at}")
     return (at.astimezone(UTC) - MODEL_AVAILABLE_AFTER).date() - timedelta(days=1)
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from tickplant.model import Model
 from tickplant.models import Feature, Signal, Trade
 from tickplant.paper.main import PaperTrader
 from tickplant.signals.main import SIGNAL_NAME, ModelCache, signal_time, to_signal
@@ -18,6 +19,8 @@ DAY = datetime.date(2026, 12, 9)
 FIRST_WINDOW = datetime.datetime(2026, 12, 9, 0, 58, tzinfo=datetime.UTC)
 WINDOWS = 25
 EMISSION_LAG_NS = 16 * SECOND_NS
+TRADE_OFFSET_NS = 370_000_000
+SECONDS_WITHOUT_TRADES = {*range(50, 54), *range(100, 116), *range(200, 203)}
 RETURNS = [0.001, 0.001, -0.001, 0.0, -0.001, 0.001, 0.0001]
 METADATA = {
     "product_id": SYMBOL,
@@ -32,11 +35,13 @@ METADATA = {
 
 
 def epoch_ns(moment: datetime.datetime) -> int:
-    return int(moment.timestamp()) * SECOND_NS
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+    return (moment - epoch) // datetime.timedelta(microseconds=1) * 1000
 
 
 def to_datetime(timestamp: int) -> datetime.datetime:
-    return datetime.datetime.fromtimestamp(timestamp // SECOND_NS, datetime.UTC)
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+    return epoch + datetime.timedelta(microseconds=timestamp // 1000)
 
 
 def write_model(models_root: Path, trained_on: str, coefficient: float) -> None:
@@ -93,10 +98,14 @@ def build_features() -> list[Feature]:
 
 def build_trades() -> list[Trade]:
     trades = []
-    start = epoch_ns(FIRST_WINDOW)
+    start = epoch_ns(FIRST_WINDOW) + TRADE_OFFSET_NS
     for second in range(10 * WINDOWS + 30):
+        if second in SECONDS_WITHOUT_TRADES:
+            continue
         timestamp = start + second * SECOND_NS
-        trades.append(Trade("coinbase", SYMBOL, str(second), "100", "0.1", "buy", timestamp, 0))
+        price = f"{100 + (second * 7 % 11) * 0.03:.2f}"
+        side = "buy" if second % 2 else "sell"
+        trades.append(Trade("coinbase", SYMBOL, str(second), price, "0.1", side, timestamp, 0))
     return trades
 
 
@@ -107,17 +116,31 @@ def write_market(features: list[Feature], trades: list[Trade]) -> None:
         row["window_start"] = to_datetime(feature.window_start)
         rows.append(row)
     write_lake("features_10s", pl.DataFrame(rows))
-    times = []
+    trade_rows = []
     for trade in trades:
-        times.append(to_datetime(trade.exchange_ts))
+        moment = to_datetime(trade.exchange_ts)
+        trade_rows.append(
+            {
+                "trade_id": trade.trade_id,
+                "price": float(trade.price),
+                "size": float(trade.size),
+                "taker_side": trade.taker_side,
+                "exchange_ts": moment,
+                "recv_ts": moment,
+            }
+        )
+    write_lake("trades", pl.DataFrame(trade_rows))
+    quote_times = []
+    for second in range(10 * WINDOWS + 30):
+        quote_times.append(FIRST_WINDOW + datetime.timedelta(seconds=second))
     quotes = pl.DataFrame(
         {
-            "bid": [99.99] * len(times),
-            "ask": [100.01] * len(times),
-            "bid_size": [1.0] * len(times),
-            "ask_size": [1.0] * len(times),
-            "exchange_ts": times,
-            "recv_ts": times,
+            "bid": [99.5] * len(quote_times),
+            "ask": [100.5] * len(quote_times),
+            "bid_size": [1.0] * len(quote_times),
+            "ask_size": [1.0] * len(quote_times),
+            "exchange_ts": quote_times,
+            "recv_ts": quote_times,
         }
     )
     write_lake("quotes", quotes)
@@ -128,7 +151,7 @@ def write_market(features: list[Feature], trades: list[Trade]) -> None:
 
 def live_run(
     models_root: Path, features: list[Feature], trades: list[Trade]
-) -> tuple[list[Signal], list[tuple[int, str]]]:
+) -> tuple[list[Signal], list[tuple[int, str, float]]]:
     models = ModelCache(models_root)
     events: list[tuple[int, Signal | Trade]] = []
     signals = []
@@ -147,7 +170,7 @@ def live_run(
     for _, item in events:
         new_fills = paper.on_signal(item) if isinstance(item, Signal) else paper.on_trade(item)
         for fill in new_fills:
-            fills.append((fill.fill_ts, fill.side))
+            fills.append((fill.fill_ts, fill.side, fill.price))
     return signals, fills
 
 
@@ -181,7 +204,49 @@ def test_paper_trader_and_backtest_choose_the_same_models_fill_times_and_sides(
     assert model_dates == ["2026-12-07"] * 10 + ["2026-12-08"] * 15
     assert backtest_signals.rows() == expected
     backtest_fills = []
-    for timestamp, side in result.fills.select("ts", "side").iter_rows():
-        backtest_fills.append((epoch_ns(timestamp), side))
-    assert len(paper_fills) > 5
+    for timestamp, side, price in result.fills.select("ts", "side", "price").iter_rows():
+        backtest_fills.append((epoch_ns(timestamp), side, price))
+    assert len(paper_fills) > 10
     assert backtest_fills == paper_fills
+
+
+def paper_fills_for(emission_lag_seconds: int) -> list[tuple[int, float]]:
+    feature = build_features()[0]
+    emitted_ts = feature.window_start + emission_lag_seconds * SECOND_NS
+    model = Model(
+        venue="coinbase",
+        symbol=SYMBOL,
+        trained_on=datetime.date(2026, 12, 7),
+        target="mid_return_60s",
+        features=["return_1m"],
+        means=[0.0],
+        scales=[1.0],
+        coefficients=[1.0],
+        intercept=0.0,
+        alpha=1.0,
+        metrics={},
+        created_at="2026-12-07T00:30:00+00:00",
+    )
+    paper = PaperTrader(SIGNAL_NAME, DEFAULT_THRESHOLD, {})
+    fills = []
+    for trade in build_trades():
+        if trade.exchange_ts > emitted_ts:
+            break
+        paper.on_trade(trade)
+    fills.extend(paper.on_signal(to_signal(feature, model, emitted_ts)))
+    for trade in build_trades():
+        if trade.exchange_ts <= emitted_ts:
+            continue
+        fills.extend(paper.on_trade(trade))
+    result = []
+    for fill in fills:
+        result.append((fill.fill_ts - feature.window_start, fill.price))
+    return result
+
+
+def test_paper_signal_emitted_after_the_delay_fills_at_the_first_trade_after_emission() -> None:
+    assert paper_fills_for(23) == [(23 * SECOND_NS + TRADE_OFFSET_NS, 100.21)]
+
+
+def test_paper_signal_emitted_after_the_staleness_limit_is_skipped_as_late() -> None:
+    assert paper_fills_for(45) == []

@@ -8,9 +8,11 @@ from pathlib import Path
 
 import polars as pl
 from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import MakerTakerFeeModel
+from nautilus_trader.backtest.models import FillModel, MakerTakerFeeModel
+from nautilus_trader.cache.cache import Cache
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import QuoteTick, TradeTick
+from nautilus_trader.model.book import OrderBook
+from nautilus_trader.model.data import BookOrder, QuoteTick, TradeTick
 from nautilus_trader.model.enums import (
     AccountType,
     BookType,
@@ -20,7 +22,9 @@ from nautilus_trader.model.enums import (
     OrderStatus,
 )
 from nautilus_trader.model.events import OrderFilled
-from nautilus_trader.model.objects import Currency, Money
+from nautilus_trader.model.instruments import Instrument
+from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.orders import Order
 from nautilus_trader.model.position import Position
 from tickplant.timing import COINBASE_TAKER_FEE, DEFAULT_THRESHOLD
 
@@ -43,6 +47,7 @@ from tickplant_quant.signals import (
 from tickplant_quant.strategy import ThresholdStrategy, ThresholdStrategyConfig
 
 STARTING_BALANCE = 1_000
+UNLIMITED_SIZE = 1_000_000
 MINUTES_PER_YEAR = 365 * 24 * 60
 MINIMUM_TRADES_FOR_CI = 30
 PRECISE_USD = Currency("USD", 8, 840, "United States dollar", CurrencyType.FIAT)
@@ -55,6 +60,27 @@ EQUITY_SCHEMA = {
 }
 
 Currency.register(PRECISE_USD, overwrite=True)
+
+
+class LastTradeFillModel(FillModel):
+    """Fills every order in full at the instrument's last trade price, as the paper trader
+    does, instead of against the quotes or the trade's size."""
+
+    def __init__(self, cache: Cache) -> None:
+        super().__init__()
+        self.cache = cache
+
+    def get_orderbook_for_fill_simulation(
+        self, instrument: Instrument, order: Order, best_bid: Price, best_ask: Price
+    ) -> OrderBook | None:
+        trade = self.cache.trade_tick(instrument.id)
+        if trade is None:
+            return None
+        book = OrderBook(instrument.id, BookType.L2_MBP)
+        size = Quantity(UNLIMITED_SIZE, instrument.size_precision)
+        book.add(BookOrder(OrderSide.BUY, trade.price, size, 1), 0, 0)
+        book.add(BookOrder(OrderSide.SELL, trade.price, size, 2), 0, 0)
+        return book
 
 
 @dataclass
@@ -225,17 +251,20 @@ def run_backtest(
     signal_source: SignalSource = placeholder_mean_reversion_signal,
     threshold: float = DEFAULT_THRESHOLD,
     fees: bool = False,
-    trades: bool = False,
-    latency_ns: int = 0,
     catalog_directory: Path | None = None,
 ) -> BacktestResult:
+    """Run ThresholdStrategy over the lake's quotes and trades for start_date..end_date.
+
+    Orders fill at the first trade at or after each signal's ts, as in the paper trader. The
+    backtest assumes the signal was emitted on time, while live also waits for a late emission
+    or skips it.
+    """
     started = time.monotonic()
     directory = catalog_root() if catalog_directory is None else catalog_directory.resolve()
     catalog = build_catalog(start_date, end_date, symbols, directory)
     start = day_start_nanoseconds(start_date)
     end = day_start_nanoseconds(end_date) + DAY_NANOSECONDS - 1
     taker_fee = COINBASE_TAKER_FEE if fees else Decimal(0)
-    data_classes = [QuoteTick, TradeTick] if trades else [QuoteTick]
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
     try:
         engine.add_venue(
@@ -245,6 +274,7 @@ def run_backtest(
             base_currency=PRECISE_USD,
             starting_balances=[Money(STARTING_BALANCE, PRECISE_USD)],
             fee_model=MakerTakerFeeModel(),
+            fill_model=LastTradeFillModel(engine.cache),
             book_type=BookType.L1_MBP,
         )
         instrument_ids = []
@@ -253,7 +283,7 @@ def run_backtest(
             instrument_ids.append(identifier)
             instrument = catalog.instruments(instrument_ids=[identifier.value])[0]
             engine.add_instrument(with_taker_fee(instrument, taker_fee))
-            for data_class in data_classes:
+            for data_class in [QuoteTick, TradeTick]:
                 data = catalog.query(
                     data_class, identifiers=[identifier.value], start=start, end=end
                 )
@@ -261,7 +291,7 @@ def run_backtest(
                     continue
                 engine.add_data(data, sort=False)
             frame = signal_source(symbol, start_date, end_date)
-            signals = to_signals(frame, identifier, latency_ns)
+            signals = to_signals(frame, identifier)
             if not signals:
                 continue
             engine.add_data(signals, client_id=SIGNAL_CLIENT_ID, sort=False)
@@ -285,8 +315,6 @@ def main() -> None:
     parser.add_argument("--symbols", nargs="+", default=["BTC-USD", "ETH-USD"])
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--fees", action="store_true")
-    parser.add_argument("--trades", action="store_true")
-    parser.add_argument("--latency-ns", type=int, default=0)
     parser.add_argument("--catalog", type=Path)
     parser.add_argument("--model-date", type=datetime.date.fromisoformat)
     parser.add_argument("--placeholder", action="store_true")
@@ -303,8 +331,6 @@ def main() -> None:
         signal_source=signal_source,
         threshold=arguments.threshold,
         fees=arguments.fees,
-        trades=arguments.trades,
-        latency_ns=arguments.latency_ns,
         catalog_directory=arguments.catalog,
     )
     print(result.fills)

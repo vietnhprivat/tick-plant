@@ -132,16 +132,14 @@ def model_signal_source(model_date: datetime.date | None) -> SignalSource:
     return source
 
 
-def to_signals(
-    frame: pl.DataFrame, instrument_id: InstrumentId, latency_ns: int = 0
-) -> list[CustomData]:
+def to_signals(frame: pl.DataFrame, instrument_id: InstrumentId) -> list[CustomData]:
     data_type = DataType(Signal)
     signals = []
     rows = frame.select(pl.col("ts").dt.epoch("ns"), "predicted_return").iter_rows()
     for timestamp, predicted_return in rows:
         signal = Signal(
             ts_event=timestamp,
-            ts_init=timestamp + latency_ns,
+            ts_init=timestamp,
             instrument_id=instrument_id,
             predicted_return=predicted_return,
         )

@@ -10,7 +10,7 @@ SECOND_NS = 1_000_000_000
 WINDOW_NS = 10 * SECOND_NS
 """A features_10s row covers [window_start, window_start + 10 s); its mid is as of the end."""
 
-SIGNAL_DELAY = timedelta(seconds=20)
+SIGNAL_DELAY_NS = 20 * SECOND_NS
 """A row's signal counts as tradable from window_start + SIGNAL_DELAY.
 
 Flink emits a window 5 s after it ends (the watermark), and the signal service then predicts
@@ -18,7 +18,7 @@ it. Measured emitted_ts - window_start was 15.4 s at the minimum, 15.9 s at the 
 19.3 to 19.6 s at p99 and 20.7 s at the maximum. 20 s covers the p99, so the backtest, the
 training label and the paper trader all start where nearly every live signal already exists;
 the paper trader also waits for emitted_ts, which covers the rest."""
-SIGNAL_DELAY_NS = int(SIGNAL_DELAY.total_seconds()) * SECOND_NS
+SIGNAL_DELAY = timedelta(microseconds=SIGNAL_DELAY_NS / 1000)
 
 LATE_AFTER_NS = 30 * SECOND_NS
 """A signal emitted more than this after window_start + 10 s was replayed after an outage; the

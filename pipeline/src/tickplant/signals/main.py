@@ -72,6 +72,7 @@ def signal_time(window_start: int) -> datetime:
 
 
 def to_signal(feature: Feature, model: Model, emitted_ts: int) -> Signal:
+    """available_ts is when the features became available; the tradable time is fill_after."""
     try:
         predicted_return = predict(model, asdict(feature))
     except (ValueError, ZeroDivisionError) as error:
@@ -123,6 +124,7 @@ def main() -> None:
     )
 
     failing_models: set[tuple[str, date]] = set()
+    newest_model_dates: dict[str, date] = {}
     consumed = 0
     next_commit = time.monotonic() + 1
     try:
@@ -174,6 +176,9 @@ def main() -> None:
             )
             producer.poll(0)
             SIGNALS_PRODUCED.labels(trading_signal.signal, trading_signal.symbol).inc()
+            if model.trained_on < newest_model_dates.get(model.symbol, date.min):
+                continue
+            newest_model_dates[model.symbol] = model.trained_on
             model_day = datetime.combine(model.trained_on, datetime.min.time(), UTC)
             MODEL_DATE.labels(trading_signal.symbol).set(model_day.timestamp())
         if consumed:

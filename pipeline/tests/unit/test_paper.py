@@ -205,3 +205,16 @@ def test_skips_signals_older_than_the_trade_buffer() -> None:
     paper.on_trade(trade(40 * 60, 100.0))
     assert paper.on_signal(signal(60, 0.001)) == []
     assert paper.books["BTC-USD"].queue == deque()
+
+
+def test_signals_ready_at_the_same_trade_fill_only_the_latest() -> None:
+    paper = trader()
+    paper.on_signal(signal(0, 0.001))
+    paper.on_signal(signal(10, -0.001))
+
+    fills = paper.on_trade(trade(35, 100.0, "35"))
+
+    assert [(fill.trade_id, fill.side, fill.position_after) for fill in fills] == [
+        ("35", "sell", -0.01)
+    ]
+    assert paper.books["BTC-USD"].queue == deque()
