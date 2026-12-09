@@ -55,4 +55,23 @@ class Spread:
     quote_count: int
 
 
-Record = Quote | Trade | Bar | Spread
+@dataclass(frozen=True, slots=True)
+class Feature:
+    venue: str
+    symbol: str
+    window_start: int
+    mid: float
+    return_10s: float | None
+    return_1m: float | None
+    return_5m: float | None
+    volatility_1m: float | None
+    spread_bps: float
+    size_imbalance: float
+    quote_count: int
+    trade_count: int
+    volume: float
+    trade_imbalance: float
+    vwap_distance: float
+
+
+Record = Quote | Trade | Bar | Spread | Feature
