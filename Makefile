@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink signals clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -25,7 +25,7 @@ up:
 	docker compose up -d --build
 
 deploy:
-	docker compose up -d --build --no-deps producer sink dagster-code
+	docker compose up -d --build --no-deps producer sink signals dagster-code
 
 down:
 	docker compose down
@@ -35,7 +35,7 @@ reset:
 	docker compose up -d --build
 
 logs:
-	docker compose logs -f producer sink
+	docker compose logs -f producer sink signals
 
 topics:
 	docker compose run --rm kafka-init
@@ -63,3 +63,6 @@ check-migrations:
 
 sink:
 	METRICS_PORT=8001 uv run python -m tickplant.sinks.clickhouse
+
+signals:
+	METRICS_PORT=8002 uv run python -m tickplant.signals.main

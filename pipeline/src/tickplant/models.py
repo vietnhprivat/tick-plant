@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,4 +75,21 @@ class Feature:
     vwap_distance: float
 
 
-Record = Quote | Trade | Bar | Spread | Feature
+@dataclass(frozen=True, slots=True)
+class Signal:
+    venue: str
+    symbol: str
+    signal: str
+    window_start: int
+    available_ts: int
+    predicted_return: float
+    model_date: str
+    emitted_ts: int
+
+
+Record = Quote | Trade | Bar | Spread | Feature | Signal
+
+
+def from_json[T: Record](model: type[T], value: bytes) -> T:
+    data = json.loads(value)
+    return model(**{field.name: data[field.name] for field in fields(model)})

@@ -210,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (consumergroup) (kafka_consumergroup_lag_sum{consumergroup=~\"clickhouse-sink|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
+          "expr": "sum by (consumergroup) (kafka_consumergroup_lag_sum{consumergroup=~\"clickhouse-sink|signal-service|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
           "legendFormat": "{{consumergroup}}",
           "refId": "A"
         }
@@ -349,6 +349,47 @@
           },
           "expr": "rate(ClickHouseProfileEvents_Query[1m])",
           "legendFormat": "queries/s",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Signals/s per symbol",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (signal, symbol) (rate(tickplant_signals_produced_total[1m]))",
+          "legendFormat": "{{signal}} {{symbol}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (reason) (rate(tickplant_signals_rows_skipped_total[1m]))",
+          "legendFormat": "skipped {{reason}}",
           "refId": "B"
         }
       ]
