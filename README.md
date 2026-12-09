@@ -1,64 +1,82 @@
 # tick-plant
 
-Self-hosted crypto market data platform. Learning project for market data engineering:
-Coinbase WebSocket → Kafka → ClickHouse → Parquet, with Flink, Polars and Nautilus Trader later.
+A self-hosted real-time crypto market-data and quant platform: Coinbase quotes and trades flow through Kafka and Flink into ClickHouse and a Parquet lake, where a daily Ridge model, a live signal service, a paper trader and NautilusTrader backtests consume them. It is a portfolio project about the platform (ingestion, stream processing, orchestration, observability); no real orders are ever placed.
 
-No real trading.
+## Architecture
 
-## Layout
-
+```mermaid
+flowchart LR
+    WS[Coinbase WebSocket] --> P[producer]
+    P --> K1[(Kafka md.quotes, md.trades)]
+    K1 --> F[Flink: bars_1m, spreads_1m, features_10s]
+    F --> K2[(Kafka derived.*)]
+    K1 --> S[sink]
+    K2 --> S
+    S --> CH[(ClickHouse)]
+    REST[Coinbase REST] --> D[Dagster]
+    CH --> D
+    D --> L[(Parquet lake)]
+    D --> M[(Ridge model)]
+    K2 --> SIG[signal service]
+    M --> SIG
+    SIG --> K2
+    K2 --> PT[paper trader]
+    PT --> K2
+    L --> N[NautilusTrader backtests]
+    M --> N
+    CH --> ST[Streamlit]
+    L --> ST
+    N --> ST
 ```
-tick-plant/
-├── pyproject.toml      uv workspace root, shared ruff/pytest config
-├── pipeline/           data capture package (tickplant)
-│   └── src/tickplant/
-│       └── venues/     venue adapters (all Coinbase specifics live here)
-├── quant/              Nautilus Trader backtests over the lake (tickplant_quant)
-├── app/                Streamlit research and PnL app (tickplant_app)
-└── data/               gitignored
-```
 
-## Setup
+Dagster handles trade gap backfill from the REST API, the daily Parquet export, the instruments table and the daily Ridge model. Prometheus, Grafana, Loki and Alloy monitor the stack.
+
+## Design decisions
+
+- **Kafka as a replayable log.** Topics keep 7 days, capped at 2 GiB per partition, except `paper.fills`, which is kept forever. A sink that is down resumes from its committed offsets, and Flink restores from its latest retained checkpoint, so outages are caught up from the log rather than lost.
+- **Event time with watermarks.** Flink windows on the exchange timestamp and closes them with watermarks, so bars and features do not depend on when messages happen to arrive.
+- **At-least-once delivery, idempotent sinks.** Duplicates are expected; ClickHouse ReplacingMergeTree tables collapse them and readers use `FINAL`.
+- **Gaps are measured.** Trade-id gap detection finds missing trades, and a Dagster asset backfills them from the REST API with an asset check that reports remaining gaps.
+- **Two timestamps.** `exchange_ts` is the venue's clock, `recv_ts` is ours; the difference is a latency measure and event-time logic uses only the former.
+- **One Dagster run per partition.** Each UTC day is its own run (the run coordinator allows one at a time), so a failed day is retried alone.
+- **Training/serving parity.** Paper trading and backtests use one shared signal-timing constant and one model-selection rule.
+
+## Run it from scratch
+
+Prerequisites: Docker with Compose, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync
 cp .env.example .env
-uv run pre-commit install
+mkdir -p data/lake data/models data/nautilus
+make up
 ```
 
-## Commands
+`make up` builds the images and starts everything. It creates the Kafka topics (`kafka-init`), applies the ClickHouse migrations (`clickhouse-migrate`) and submits the three Flink jobs (`flink-submit`). The `mkdir` keeps a rootful Docker from creating root-owned bind-mount directories. Then the producer, sink, signal service, paper trader, Dagster, Streamlit and monitoring services come up.
 
-```bash
-make sync    # install workspace
-make test    # pytest
-make fmt     # ruff format + fix
-make lint    # ruff check only
-```
+| Service | URL |
+| --- | --- |
+| Grafana | http://localhost:3001 (anonymous viewer, admin login from `GRAFANA_USER` / `GRAFANA_PASSWORD`) |
+| Dagster | http://localhost:3000 |
+| Streamlit | http://localhost:8501 |
+| Kafka UI | http://localhost:8080 |
+| Prometheus | http://localhost:9090 |
+| Flink UI | http://localhost:8081 |
+| ClickHouse HTTP | http://localhost:8123 (native protocol on 9000) |
+| Kafka (host) | localhost:9092 |
 
-## Backtests
+Other targets: `make down` (takes Flink savepoints first), `make flink-stop`, `make reset` (also deletes volumes), `make logs`, `make topics`, `make migrate`, `make clickhouse` (SQL shell), `make gaps`, `make check-bars`.
 
-```bash
-uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [--fees] \
-    [--model-date 2026-12-08 | --placeholder]
-```
+## First run
 
-Signals come from the ridge model (`model_signal_source`): lake `features_10s` rows predicted
-with the given model, or by default with the model in effect, as the live signal service
-does: model D - 1 from D 01:00 UTC, model D - 2 before that. Each signal is stamped at
-window_start + 20 s, which covers the p99 of the live emission lag. The backtest fills at the
-first trade at or after that time, at the trade's price; the paper trader also waits for the
-signal's emission and skips signals replayed after an outage. The training label starts there
-too. The shared rules live in `tickplant.timing`. `--placeholder` uses the
-1 minute mean reversion placeholder instead.
+Signals and the paper trader stay idle until a full UTC day has been exported to the lake and the first model has been trained from it. The `lake_daily` schedule does this automatically at 00:10 UTC for the previous day, and the first model becomes usable from 01:00 UTC on the following day. The instruments table is refreshed by the `instruments_daily` schedule at 00:05 UTC. Both schedules are enabled by default.
 
-`run_backtest` in `tickplant_quant.backtest` returns fills, positions, an equity curve and
-summary stats. Paths come from environment variables; relative values resolve against the
-repository root, not the working directory:
+To process a missed or historical day by hand, open Dagster at http://localhost:3000 and go to Jobs, `lake_daily`, Materialize, then choose the partition (partitions start at 2026-12-08). The assets live in the groups `lake` and `models`.
 
-- `LAKE_ROOT` (default `data/lake`): the Parquet lake, including the `instruments` table
-  written by the Dagster `instruments` asset
-- `NAUTILUS_CATALOG_ROOT` (default `data/nautilus`): the Nautilus catalog built from the lake
-- `MODELS_ROOT` (default `data/models`): ridge models written by the Dagster `ridge_model` asset
+## Daily operation
+
+- `make up` rebuilds images and recreates only the containers whose image or configuration changed.
+- `make deploy` rebuilds and restarts only the application services (producer, sink, signals, paper-trader, dagster-code, streamlit) without touching Kafka, ClickHouse or Flink. Use it after code changes.
+- Flink job files are mounted from the host and `submit.sh` skips jobs that are already running, so `make up` does not redeploy changed job code. Run `make flink-stop`, which stops every running job with a savepoint, then `make up`: `submit.sh` resubmits the jobs with the new code, restored from those savepoints. `make down` takes the same savepoints before stopping the stack. See [Flink restarts](#flink-restarts) for changes that cannot restore.
 
 ## Flink restarts
 
@@ -92,23 +110,39 @@ docker compose run --rm --no-deps flink-submit
 
 The first windows after a fresh start are partial, as before this change.
 
-## App
+## Backtests
+
+CLI:
 
 ```bash
-make app    # http://localhost:8501, or the compose service streamlit
+uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [--fees] \
+    [--model-date 2026-12-08 | --placeholder]
 ```
 
-Four pages: live paper trading PnL from ClickHouse `paper_fills`, marked to the latest
-`features_10s` mid; backtests on lake days; ridge model coefficients and scores; and signal
-statistics (IC, hit rate, threshold trade returns, deciles) against the realized 60 s mid
-return, from live `signals_10s` or replayed from the lake. It reads `LAKE_ROOT`,
-`MODELS_ROOT`, `NAUTILUS_CATALOG_ROOT` and the `CLICKHOUSE_*` variables the sink uses.
+Signals come from the ridge model (`model_signal_source`): lake `features_10s` rows predicted
+with the model pinned by `--model-date`, or by default with the model in effect, as the live signal service
+does: model D - 1 from D 01:00 UTC, model D - 2 before that. Each signal is stamped at
+window_start + 20 s, which covers the p99 of the live emission lag. The backtest fills at the
+first trade at or after that time, at the trade's price; the paper trader also waits for the
+signal's emission and skips signals replayed after an outage. The training label starts there
+too. The shared rules live in `tickplant.timing`. `--placeholder` uses the
+1 minute mean reversion placeholder instead.
+Paths come from `LAKE_ROOT`, `MODELS_ROOT` and `NAUTILUS_CATALOG_ROOT`.
 
-## Milestones
+Streamlit (`make app` locally, or the `streamlit` compose service) has four pages: live paper PnL, backtests on lake days, model coefficients and scores, and signal statistics (IC, hit rate, threshold trade returns, deciles).
 
-1. Coinbase L1 + trades → Kafka  ← in progress
-2. Kafka → ClickHouse
-3. ClickHouse → Parquet daily export
-4. Flink SQL: 1m bars + spreads
-5. Polars research on Parquet
-6. Nautilus backtests
+## Repository layout
+
+```
+pipeline/       tickplant: producer, sink, signal service, paper trader, venue adapter
+orchestration/  tickplant_orchestration: Dagster assets, schedules, REST backfill
+quant/          tickplant_quant: lake and Nautilus catalog, strategy, backtests
+app/            tickplant_app: Streamlit app
+flink/          PyFlink jobs and submit script
+infra/          Kafka topics, ClickHouse migrations and queries, monitoring config
+docker-compose.yml, Makefile, .env.example
+```
+
+## Results
+
+The Ridge model trained on one day of data has negative out-of-sample R squared and an information coefficient near zero. Paper trading and backtest PnL are negative after fees. There is no alpha here; the point of the project is the platform, and the model exists to exercise the training, serving and backtesting path end to end.

@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up deploy down flink-stop reset logs topics producer consumer sink signals paper-trader app clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down flink-stop reset logs topics producer sink signals paper-trader app clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -46,9 +46,6 @@ topics:
 
 producer:
 	uv run python -m tickplant.producer.main
-
-consumer:
-	uv run python -m tickplant.consumer.main
 
 clickhouse:
 	docker compose exec clickhouse clickhouse-client --user tickplant --password tickplant
