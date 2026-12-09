@@ -9,7 +9,10 @@ dependencies = [
     "dagster-postgres>=0.29.32",
     "dagster-webserver>=1.13.32",
     "httpx>=0.29.0",
+    "numpy>=2.5.5",
     "pyarrow>=26.0.1",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
     "tickplant",
 ]
 

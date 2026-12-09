@@ -11,11 +11,20 @@ from tickplant_orchestration.lake import (
     lake_spreads,
     lake_trades,
 )
+from tickplant_orchestration.model import ridge_model
 from tickplant_orchestration.resources import ClickHouseResource
 
 lake_daily = dg.define_asset_job(
     "lake_daily",
-    selection=[trades_backfill, lake_trades, lake_quotes, lake_bars, lake_spreads, lake_features],
+    selection=[
+        trades_backfill,
+        lake_trades,
+        lake_quotes,
+        lake_bars,
+        lake_spreads,
+        lake_features,
+        ridge_model,
+    ],
 )
 instruments_daily = dg.define_asset_job("instruments_daily", selection=[instruments])
 
@@ -27,6 +36,7 @@ defs = dg.Definitions(
         lake_bars,
         lake_spreads,
         lake_features,
+        ridge_model,
         instruments,
     ],
     asset_checks=[no_trade_gaps],

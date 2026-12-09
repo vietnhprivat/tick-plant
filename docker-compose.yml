@@ -223,12 +223,14 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tickplant}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tickplant}
       LAKE_ROOT: /lake
+      MODELS_ROOT: /models
       DAGSTER_POSTGRES_HOST: dagster-postgres
       DAGSTER_POSTGRES_USER: ${DAGSTER_POSTGRES_USER:-dagster}
       DAGSTER_POSTGRES_PASSWORD: ${DAGSTER_POSTGRES_PASSWORD:-dagster}
       DAGSTER_POSTGRES_DB: ${DAGSTER_POSTGRES_DB:-dagster}
     volumes:
       - ./data/lake:/lake
+      - ./data/models:/models
       - dagster-storage:/opt/dagster/home/storage
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
