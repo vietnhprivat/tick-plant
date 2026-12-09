@@ -8,6 +8,7 @@ class ClickHouseResource(dg.ConfigurableResource):
     port: int = 8123
     user: str = "tickplant"
     password: str = "tickplant"
+    database: str = "tickplant"
 
     def get_client(self) -> Client:
         return clickhouse_connect.get_client(
@@ -15,5 +16,5 @@ class ClickHouseResource(dg.ConfigurableResource):
             port=self.port,
             username=self.user,
             password=self.password,
-            database="tickplant",
+            database=self.database,
         )

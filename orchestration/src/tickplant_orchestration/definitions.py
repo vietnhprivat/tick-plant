@@ -26,7 +26,36 @@ lake_daily = dg.define_asset_job(
         ridge_model,
     ],
 )
+lake_rebuild = dg.define_asset_job("lake_rebuild", selection=[lake_trades, lake_bars])
 instruments_daily = dg.define_asset_job("instruments_daily", selection=[instruments])
+
+
+@dg.sensor(job=lake_rebuild, default_status=dg.DefaultSensorStatus.RUNNING)
+def backfilled_days(context: dg.SensorEvaluationContext) -> dg.SensorResult:
+    """Rebuild the exported trades and bars of every day the trade backfill inserted into.
+
+    features_10s is not rebuilt: it comes from the Flink stream, which backfilled trades skip.
+    """
+    records = context.instance.fetch_observations(
+        trades_backfill.key, limit=100, cursor=context.cursor, ascending=True
+    )
+    exported = context.instance.get_materialized_partitions(lake_trades.key)
+    run_requests = []
+    for record in records.records:
+        observation = record.asset_observation
+        if observation is None:
+            continue
+        days = observation.metadata.get("days_inserted")
+        if not isinstance(days, dg.JsonMetadataValue) or days.data is None:
+            continue
+        for day in days.data:
+            if day not in exported:
+                continue
+            run_requests.append(
+                dg.RunRequest(run_key=f"{record.storage_id}/{day}", partition_key=day)
+            )
+    return dg.SensorResult(run_requests=run_requests, cursor=records.cursor)
+
 
 defs = dg.Definitions(
     assets=[
@@ -40,7 +69,8 @@ defs = dg.Definitions(
         instruments,
     ],
     asset_checks=[no_trade_gaps],
-    jobs=[lake_daily, instruments_daily],
+    jobs=[lake_daily, lake_rebuild, instruments_daily],
+    sensors=[backfilled_days],
     schedules=[
         dg.build_schedule_from_partitioned_job(
             lake_daily,

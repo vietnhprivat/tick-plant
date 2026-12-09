@@ -171,7 +171,9 @@ def ridge_model(context: dg.AssetExecutionContext, config: RidgeConfig) -> dg.Ma
     venue_directory = lake_root() / "features_10s" / f"venue={VENUE}"
     paths = sorted(venue_directory.glob(f"symbol=*/date={day}/data.parquet"))
     if not paths:
-        raise dg.Failure(f"No features_10s lake files for {day} under {venue_directory}")
+        raise dg.Failure(
+            f"No features_10s lake files for {day} under {venue_directory}", allow_retries=False
+        )
     models = {}
     metadata = {}
     for path in paths:
@@ -195,6 +197,8 @@ def ridge_model(context: dg.AssetExecutionContext, config: RidgeConfig) -> dg.Ma
             metadata[f"{symbol}/{key}"] = value
         metadata[f"{symbol}/path"] = str(model_path)
     if not models:
-        raise dg.Failure(f"No symbol had {MINIMUM_ROWS} training rows for {day}")
+        raise dg.Failure(
+            f"No symbol had {MINIMUM_ROWS} training rows for {day}", allow_retries=False
+        )
     metadata["coefficients"] = dg.MetadataValue.md(coefficients_markdown(models))
     return dg.MaterializeResult(metadata=metadata)
