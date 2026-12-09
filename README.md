@@ -14,6 +14,7 @@ tick-plant/
 │   └── src/tickplant/
 │       └── venues/     venue adapters (all Coinbase specifics live here)
 ├── quant/              Nautilus Trader backtests over the lake (tickplant_quant)
+├── app/                Streamlit research and PnL app (tickplant_app)
 └── data/               gitignored
 ```
 
@@ -55,6 +56,18 @@ repository root, not the working directory:
   written by the Dagster `instruments` asset
 - `NAUTILUS_CATALOG_ROOT` (default `data/nautilus`): the Nautilus catalog built from the lake
 - `MODELS_ROOT` (default `data/models`): ridge models written by the Dagster `ridge_model` asset
+
+## App
+
+```bash
+make app    # http://localhost:8501, or the compose service streamlit
+```
+
+Four pages: live paper trading PnL from ClickHouse `paper_fills`, marked to the latest
+`features_10s` mid; backtests on lake days; ridge model coefficients and scores; and signal
+statistics (IC, hit rate, threshold trade returns, deciles) against the realized 60 s mid
+return, from live `signals_10s` or replayed from the lake. It reads `LAKE_ROOT`,
+`MODELS_ROOT`, `NAUTILUS_CATALOG_ROOT` and the `CLICKHOUSE_*` variables the sink uses.
 
 ## Milestones
 

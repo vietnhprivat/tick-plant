@@ -166,6 +166,31 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     restart: unless-stopped
 
+  streamlit:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    image: tick-plant-app
+    container_name: streamlit
+    ports:
+      - "8501:8501"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tickplant}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tickplant}
+      LAKE_ROOT: /lake
+      MODELS_ROOT: /models
+      NAUTILUS_CATALOG_ROOT: /nautilus
+    volumes:
+      - ./data/lake:/lake:ro
+      - ./data/models:/models:ro
+      - ./data/nautilus:/nautilus
+    restart: unless-stopped
+
   flink-jobmanager:
     build: flink
     image: tick-plant-flink

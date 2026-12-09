@@ -1,0 +1,22 @@
+[project]
+name = "tickplant-app"
+version = "0.1.0"
+description = "Streamlit research and PnL app"
+requires-python = ">=3.13"
+dependencies = [
+    "altair>=5.0",
+    "clickhouse-connect>=1.14.0",
+    "numpy>=1.26",
+    "polars>=1.0",
+    "streamlit>=1.40",
+    "tickplant",
+    "tickplant-quant",
+]
+
+[tool.uv.sources]
+tickplant = { workspace = true }
+tickplant-quant = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.12.16,<0.13.0"]
+build-backend = "uv_build"
