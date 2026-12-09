@@ -14,6 +14,7 @@ tick-plant/
 │   └── src/tickplant/
 │       └── venues/     venue adapters (all Coinbase specifics live here)
 ├── quant/              Nautilus Trader backtests over the lake (tickplant_quant)
+├── app/                Streamlit research and PnL app (tickplant_app)
 └── data/               gitignored
 ```
 
@@ -37,8 +38,15 @@ make lint    # ruff check only
 ## Backtests
 
 ```bash
-uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [--fees]
+uv run python -m tickplant_quant.backtest --start 2026-12-08 --end 2026-12-08 [--fees] \
+    [--model-date 2026-12-08 | --placeholder]
 ```
+
+Signals come from the ridge model (`model_signal_source`): lake `features_10s` rows predicted
+with the given model, or by default with the newest model trained before each row's date, as
+the live signal service does. Each signal is stamped at window_start + 15 s: the 10 s window
+plus the 5 s the Flink watermark holds it, so backtest and live timing match. `--placeholder`
+uses the 1 minute mean reversion placeholder instead.
 
 `run_backtest` in `tickplant_quant.backtest` returns fills, positions, an equity curve and
 summary stats. Paths come from environment variables; relative values resolve against the
@@ -47,6 +55,19 @@ repository root, not the working directory:
 - `LAKE_ROOT` (default `data/lake`): the Parquet lake, including the `instruments` table
   written by the Dagster `instruments` asset
 - `NAUTILUS_CATALOG_ROOT` (default `data/nautilus`): the Nautilus catalog built from the lake
+- `MODELS_ROOT` (default `data/models`): ridge models written by the Dagster `ridge_model` asset
+
+## App
+
+```bash
+make app    # http://localhost:8501, or the compose service streamlit
+```
+
+Four pages: live paper trading PnL from ClickHouse `paper_fills`, marked to the latest
+`features_10s` mid; backtests on lake days; ridge model coefficients and scores; and signal
+statistics (IC, hit rate, threshold trade returns, deciles) against the realized 60 s mid
+return, from live `signals_10s` or replayed from the lake. It reads `LAKE_ROOT`,
+`MODELS_ROOT`, `NAUTILUS_CATALOG_ROOT` and the `CLICKHOUSE_*` variables the sink uses.
 
 ## Milestones
 

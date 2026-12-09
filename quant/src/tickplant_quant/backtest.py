@@ -35,6 +35,7 @@ from tickplant_quant.catalog import (
 from tickplant_quant.signals import (
     SIGNAL_CLIENT_ID,
     SignalSource,
+    model_signal_source,
     placeholder_mean_reversion_signal,
     to_signals,
 )
@@ -287,11 +288,19 @@ def main() -> None:
     parser.add_argument("--trades", action="store_true")
     parser.add_argument("--latency-ns", type=int, default=0)
     parser.add_argument("--catalog", type=Path)
+    parser.add_argument("--model-date", type=datetime.date.fromisoformat)
+    parser.add_argument("--placeholder", action="store_true")
     arguments = parser.parse_args()
+    if arguments.placeholder and arguments.model_date:
+        parser.error("--model-date does not apply to --placeholder")
+    signal_source = model_signal_source(arguments.model_date)
+    if arguments.placeholder:
+        signal_source = placeholder_mean_reversion_signal
     result = run_backtest(
         arguments.start,
         arguments.end,
         arguments.symbols,
+        signal_source=signal_source,
         threshold=arguments.threshold,
         fees=arguments.fees,
         trades=arguments.trades,

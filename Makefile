@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink signals paper-trader clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink signals paper-trader app clickhouse gaps check-bars migrate check-migrations
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -25,7 +25,7 @@ up:
 	docker compose up -d --build
 
 deploy:
-	docker compose up -d --build --no-deps producer sink signals paper-trader dagster-code
+	docker compose up -d --build --no-deps producer sink signals paper-trader dagster-code streamlit
 
 down:
 	docker compose down
@@ -69,3 +69,6 @@ signals:
 
 paper-trader:
 	METRICS_PORT=8003 uv run python -m tickplant.paper.main
+
+app:
+	uv run streamlit run app/streamlit_app.py
