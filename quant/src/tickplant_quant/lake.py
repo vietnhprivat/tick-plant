@@ -16,6 +16,10 @@ def lake_root() -> Path:
     return data_directory("LAKE_ROOT", "data/lake")
 
 
+def models_root() -> Path:
+    return data_directory("MODELS_ROOT", "data/models")
+
+
 def days(start_date: datetime.date, end_date: datetime.date) -> list[datetime.date]:
     result = []
     day = start_date
