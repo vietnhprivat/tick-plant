@@ -265,7 +265,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_jobmanager_numRunningJobs",
+          "expr": "count(flink_jobmanager_job_uptime > 0) or vector(0)",
           "legendFormat": "running",
           "refId": "A"
         }

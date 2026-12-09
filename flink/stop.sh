@@ -2,7 +2,7 @@
 set -euo pipefail
 
 JOBMANAGER=${FLINK_JOBMANAGER:-flink-jobmanager:8081}
-SAVEPOINTS=/opt/flink/checkpoints/savepoints
+SAVEPOINTS=${FLINK_CHECKPOINTS:-/opt/flink/checkpoints}/savepoints
 
 if ! curl -sf "http://$JOBMANAGER/overview" > /dev/null; then
   echo "Flink is not running"
@@ -15,5 +15,6 @@ running=$(flink list --running --jobmanager "$JOBMANAGER" \
 while read -r job_id name; do
   [[ -n $job_id ]] || continue
   echo "stopping $name ($job_id) with a savepoint"
-  flink stop --jobmanager "$JOBMANAGER" --savepointPath "file://$SAVEPOINTS/$name" "$job_id"
+  flink stop --jobmanager "$JOBMANAGER" --savepointPath "file://$SAVEPOINTS/$name" "$job_id" \
+    || echo "savepoint failed for $name, retained checkpoints remain" >&2
 done <<< "$running"

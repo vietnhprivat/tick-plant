@@ -37,7 +37,7 @@ target-version = "py313"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "DTZ"]
 
 [tool.pytest.ini_options]
-testpaths = ["pipeline/tests", "orchestration/tests", "quant/tests", "app/tests"]
+testpaths = ["flink/tests", "pipeline/tests", "orchestration/tests", "quant/tests", "app/tests"]
 addopts = "-ra --strict-markers"
 
 [tool.pyright]

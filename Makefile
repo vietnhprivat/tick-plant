@@ -27,7 +27,8 @@ up:
 deploy:
 	docker compose up -d --build --no-deps producer sink signals paper-trader dagster-code streamlit
 
-down: flink-stop
+down:
+	-$(MAKE) flink-stop
 	docker compose down
 
 flink-stop:

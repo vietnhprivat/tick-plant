@@ -66,15 +66,31 @@ Checkpoints are kept on cancel and failure. `make down` runs `make flink-stop` f
 stops each running job with a savepoint under `savepoints/<job>` in the `flink-checkpoints`
 volume. On `make up`, `flink/submit.sh` skips jobs that are not yet finished, cancelled or
 failed, and restores the others from the newest savepoint or retained checkpoint of the job ids
-recorded under `jobs/<job>`. It then deletes checkpoint and savepoint directories that are
-neither a running job's nor a restore point.
+recorded under `jobs/<job>`. It then deletes every retained checkpoint directory whose job id is
+neither present on the cluster nor holding a restore point, every complete savepoint that is not
+a restore point, and the records of deleted job ids. A job submitted by hand is pruned the same
+way once it is no longer present.
 
-The Table API cannot set operator uids, so Flink derives them from the job graph. A change
-that keeps the operator graph and state types, such as a different expression or threshold,
-restores fully. Restores pass `--allowNonRestoredState`, so state for operators that no longer
-exist is dropped. A change to an aggregation's state types fails on restore: delete
-`jobs/<job>` and `savepoints/<job>` in the volume to start that job fresh from its Kafka group
-offsets.
+The Table API cannot set operator uids, so Flink derives each uid from the operator's position
+in the job graph. Changing an expression or a constant keeps the graph and restores fully.
+Adding, removing or reordering an operator, or anything that changes chaining, such as a new
+filter, moves the uids of the operators after it, and a change to an aggregate's accumulators
+changes its state type. Unmatched state fails the job at startup, and a changed state type fails
+it on every restart. Restores do not pass `--allowNonRestoredState`, because it would silently
+drop the window state and bring back partial windows. To start one job fresh from its Kafka group offsets, here `features_10s`:
+
+```bash
+docker compose exec flink-jobmanager flink list --running
+docker compose exec flink-jobmanager flink cancel <job id of features_10s>
+docker compose exec flink-jobmanager bash -c '
+  for job_id in $(ls /opt/flink/checkpoints/jobs/features_10s); do
+    rm -rf /opt/flink/checkpoints/$job_id
+  done
+  rm -rf /opt/flink/checkpoints/jobs/features_10s /opt/flink/checkpoints/savepoints/features_10s'
+docker compose run --rm --no-deps flink-submit
+```
+
+The first windows after a fresh start are partial, as before this change.
 
 ## App
 
