@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 from clickhouse_connect.driver.client import Client
 
 from tickplant_orchestration.backfill import (
+    completeness_retry_policy,
     daily_partitions,
     require_day_complete,
     trades_backfill,
@@ -47,6 +48,7 @@ ORDER BY window_start
 ROW_COUNT_CHECK = "row_count_matches_clickhouse"
 WINDOW_COUNT_CHECK = "windows_per_symbol"
 WINDOWS_PER_DAY = 8640
+MINIMUM_WINDOWS = int(WINDOWS_PER_DAY * 0.95)
 
 
 def lake_root() -> Path:
@@ -128,9 +130,9 @@ def window_count_check(written: dict[str, dict[str, int | str]]) -> dg.AssetChec
         windows[key] = int(export["rows"])
     return dg.AssetCheckResult(
         check_name=WINDOW_COUNT_CHECK,
-        passed=bool(windows) and set(windows.values()) == {WINDOWS_PER_DAY},
+        passed=bool(windows) and min(windows.values()) >= MINIMUM_WINDOWS,
         severity=dg.AssetCheckSeverity.WARN,
-        metadata={"expected": WINDOWS_PER_DAY, **windows},
+        metadata={"expected": WINDOWS_PER_DAY, "minimum": MINIMUM_WINDOWS, **windows},
     )
 
 
@@ -141,6 +143,7 @@ def row_count_check(asset_name: str) -> list[dg.AssetCheckSpec]:
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    retry_policy=completeness_retry_policy,
     deps=[trades_backfill],
     check_specs=row_count_check("lake_trades"),
 )
@@ -156,6 +159,7 @@ def lake_trades(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    retry_policy=completeness_retry_policy,
     check_specs=row_count_check("lake_quotes"),
 )
 def lake_quotes(
@@ -170,6 +174,7 @@ def lake_quotes(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    retry_policy=completeness_retry_policy,
     check_specs=row_count_check("lake_spreads"),
 )
 def lake_spreads(
@@ -184,10 +189,18 @@ def lake_spreads(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    retry_policy=completeness_retry_policy,
     check_specs=[
         *row_count_check("lake_features"),
         dg.AssetCheckSpec(
-            WINDOW_COUNT_CHECK, asset="lake_features", partitions_def=daily_partitions
+            WINDOW_COUNT_CHECK,
+            asset="lake_features",
+            partitions_def=daily_partitions,
+            description=(
+                f"Warns when a symbol has fewer than {MINIMUM_WINDOWS} of the {WINDOWS_PER_DAY} "
+                "10 s windows in a day. Flink emits no window without quotes, so a few missing "
+                "windows are normal."
+            ),
         ),
     ],
 )
@@ -204,6 +217,7 @@ def lake_features(
 @dg.asset(
     group_name="lake",
     partitions_def=daily_partitions,
+    retry_policy=completeness_retry_policy,
     deps=[trades_backfill],
     check_specs=row_count_check("lake_bars"),
 )

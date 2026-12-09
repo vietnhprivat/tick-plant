@@ -1,13 +1,13 @@
 import datetime
-import os
 import uuid
 from pathlib import Path
 
-import clickhouse_connect
 import dagster as dg
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from tickplant_orchestration.backfill import find_gaps, require_day_complete
+from tickplant_orchestration.coinbase_rest import TRADE_COLUMNS
+from tickplant_orchestration.resources import ClickHouseResource
 
 MIGRATIONS = Path(__file__).parents[2] / "infra" / "clickhouse" / "migrations"
 DAY = "2026-12-08"
@@ -15,14 +15,8 @@ DAY = "2026-12-08"
 
 @pytest.fixture
 def client():
-    settings = {
-        "host": os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        "port": int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-        "username": os.environ.get("CLICKHOUSE_USER", "tickplant"),
-        "password": os.environ.get("CLICKHOUSE_PASSWORD", "tickplant"),
-    }
     try:
-        admin = clickhouse_connect.get_client(**settings)
+        admin = ClickHouseResource(database="default").get_client()
     except OperationalError:
         pytest.skip("ClickHouse is not reachable")
     database = f"tickplant_test_{uuid.uuid4().hex}"
@@ -32,7 +26,7 @@ def client():
             if path.name.startswith("001_"):
                 continue
             admin.command(path.read_text().replace("tickplant.", f"{database}."))
-        yield clickhouse_connect.get_client(**settings, database=database)
+        yield ClickHouseResource(database=database).get_client()
     finally:
         admin.command(f"DROP DATABASE {database}")
 
@@ -44,21 +38,10 @@ def insert_trades(client, symbol: str, trades: list[tuple[int, str]]) -> None:
         rows.append(
             ("coinbase", symbol, str(trade_id), 1, 1, "buy", timestamp, timestamp, "websocket")
         )
-    columns = [
-        "venue",
-        "symbol",
-        "trade_id",
-        "price",
-        "size",
-        "taker_side",
-        "exchange_ts",
-        "recv_ts",
-        "source",
-    ]
-    client.insert("trades", rows, column_names=columns)
+    client.insert("trades", rows, column_names=TRADE_COLUMNS)
 
 
-def test_gaps_overlapping_the_day_include_those_crossing_midnight(client) -> None:
+def test_gaps_include_every_gap_overlapping_the_day(client) -> None:
     insert_trades(client, "INSIDE", [(10, "2026-12-08 12:00:00"), (20, "2026-12-08 13:00:00")])
     insert_trades(client, "INTO_NEXT", [(10, "2026-12-08 23:30:00"), (20, "2026-12-09 00:30:00")])
     insert_trades(client, "FROM_PREV", [(10, "2026-12-07 23:30:00"), (20, "2026-12-08 00:30:00")])
@@ -66,6 +49,9 @@ def test_gaps_overlapping_the_day_include_those_crossing_midnight(client) -> Non
     insert_trades(client, "PREV_DAY", [(10, "2026-12-07 10:00:00"), (20, "2026-12-07 11:00:00")])
     insert_trades(client, "NEXT_DAY", [(10, "2026-12-09 10:00:00"), (20, "2026-12-09 11:00:00")])
     insert_trades(client, "NO_GAP", [(10, "2026-12-08 23:59:00"), (11, "2026-12-09 00:01:00")])
+    insert_trades(client, "THIN", [(10, "2026-12-06 10:00:00"), (20, "2026-12-08 10:00:00")])
+    insert_trades(client, "LONG", [(10, "2026-12-08 22:00:00"), (20, "2026-12-10 02:00:00")])
+    insert_trades(client, "TOO_OLD", [(10, "2026-11-30 23:00:00"), (20, "2026-12-08 10:00:00")])
 
     def gap_symbols(day: str) -> list[str]:
         symbols = []
@@ -74,8 +60,8 @@ def test_gaps_overlapping_the_day_include_those_crossing_midnight(client) -> Non
             symbols.append(symbol)
         return symbols
 
-    assert gap_symbols(DAY) == ["ACROSS", "FROM_PREV", "INSIDE", "INTO_NEXT"]
-    assert gap_symbols("2026-12-09") == ["INTO_NEXT", "NEXT_DAY"]
+    assert gap_symbols(DAY) == ["ACROSS", "FROM_PREV", "INSIDE", "INTO_NEXT", "LONG", "THIN"]
+    assert gap_symbols("2026-12-09") == ["ACROSS", "INTO_NEXT", "LONG", "NEXT_DAY"]
 
 
 def test_day_is_complete_only_once_rows_exist_after_it(client) -> None:
