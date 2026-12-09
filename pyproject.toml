@@ -3,7 +3,7 @@ name = "tick-plant"
 version = "0.1.0"
 description = "Self-hosted crypto market data platform (learning project)"
 requires-python = ">=3.13"
-dependencies = ["tickplant"]
+dependencies = ["tickplant", "tickplant-orchestration"]
 
 [dependency-groups]
 dev = [
@@ -17,10 +17,12 @@ package = false
 
 [tool.uv.sources]
 tickplant = { workspace = true }
+tickplant-orchestration = { workspace = true }
 
 [tool.uv.workspace]
 members = [
     "pipeline",
+    "orchestration",
 ]
 
 [tool.ruff]
@@ -31,7 +33,7 @@ target-version = "py313"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "DTZ"]
 
 [tool.pytest.ini_options]
-testpaths = ["pipeline/tests"]
+testpaths = ["pipeline/tests", "orchestration/tests"]
 addopts = "-ra --strict-markers"
 
 [tool.pyright]

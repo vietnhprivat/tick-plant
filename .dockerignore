@@ -8,3 +8,4 @@ plans
 **/.ruff_cache
 pipeline/tests
 .env
+orchestration/tests
