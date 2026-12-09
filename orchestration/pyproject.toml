@@ -10,6 +10,7 @@ dependencies = [
     "dagster-webserver>=1.13.32",
     "httpx>=0.29.0",
     "pyarrow>=26.0.1",
+    "scikit-learn>=1.9.1",
     "tickplant",
 ]
 
