@@ -210,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (consumergroup) (kafka_consumergroup_lag_sum{consumergroup=~\"clickhouse-sink|signal-service|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
+          "expr": "sum by (consumergroup) (kafka_consumergroup_lag_sum{consumergroup=~\"clickhouse-sink|signal-service|paper-trader|flink-bars-1m|flink-spreads-1m|flink-features-10s\"})",
           "legendFormat": "{{consumergroup}}",
           "refId": "A"
         }
@@ -391,6 +391,82 @@
           "expr": "sum by (reason) (rate(tickplant_signals_rows_skipped_total[1m]))",
           "legendFormat": "skipped {{reason}}",
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Paper fills (5m)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (strategy, signal, symbol) (increase(tickplant_paper_fills_total[5m]))",
+          "legendFormat": "{{strategy}} {{signal}} {{symbol}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (reason) (increase(tickplant_paper_signals_skipped_total[5m]))",
+          "legendFormat": "skipped {{reason}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Paper positions (base units)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "tickplant_paper_position",
+          "legendFormat": "{{strategy}} {{signal}} {{symbol}}",
+          "refId": "A"
         }
       ]
     }

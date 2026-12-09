@@ -6,9 +6,10 @@ import os
 import signal
 from dataclasses import asdict
 
-from confluent_kafka import Consumer, KafkaError, Message, Producer, TopicPartition
+from confluent_kafka import KafkaError, Message, Producer
 from prometheus_client import Counter, start_http_server
 
+from tickplant.kafka import read_values
 from tickplant.models import Quote, Trade
 from tickplant.venues import coinbase
 
@@ -44,47 +45,13 @@ def is_new_trade(trade: Trade, last_trade_ids: dict[str, int]) -> bool:
     return True
 
 
-def last_trade_ids_in_kafka(
-    bootstrap_servers: str, topic: str, lookback: int = 1000
-) -> dict[str, int]:
-    consumer = Consumer(
-        {
-            "bootstrap.servers": bootstrap_servers,
-            "group.id": "tickplant-producer",
-            "enable.auto.commit": False,
-        }
-    )
+def last_trade_ids_in_kafka(bootstrap_servers: str, topic: str) -> dict[str, int]:
     last_trade_ids: dict[str, int] = {}
-    try:
-        partitions = consumer.list_topics(topic, timeout=10).topics[topic].partitions
-        assignments = []
-        end_offsets = {}
-        for partition in partitions:
-            low, high = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
-            if high == low:
-                continue
-            assignments.append(TopicPartition(topic, partition, max(low, high - lookback)))
-            end_offsets[partition] = high
-        consumer.assign(assignments)
-        while end_offsets:
-            message = consumer.poll(10)
-            if message is None:
-                break
-            partition = message.partition()
-            offset = message.offset()
-            value = message.value()
-            if message.error() is not None or offset is None or value is None:
-                continue
-            if partition not in end_offsets:
-                continue
-            if offset + 1 >= end_offsets[partition]:
-                del end_offsets[partition]
-            trade = json.loads(value)
-            trade_id = int(trade["trade_id"])
-            if trade_id > last_trade_ids.get(trade["symbol"], 0):
-                last_trade_ids[trade["symbol"]] = trade_id
-    finally:
-        consumer.close()
+    for value in read_values(bootstrap_servers, "tickplant-producer", topic, lookback=1000):
+        trade = json.loads(value)
+        trade_id = int(trade["trade_id"])
+        if trade_id > last_trade_ids.get(trade["symbol"], 0):
+            last_trade_ids[trade["symbol"]] = trade_id
     for symbol, trade_id in last_trade_ids.items():
         logger.info("%s resuming after trade %d", symbol, trade_id)
     return last_trade_ids
