@@ -166,8 +166,12 @@ def main() -> None:
     trades_topic = os.environ.get("KAFKA_TOPIC_TRADES", "md.trades")
     fills_topic = os.environ.get("KAFKA_TOPIC_FILLS", "paper.fills")
     signal_name = os.environ.get("PAPER_SIGNAL", "ridge_1m")
-    threshold = float(os.environ.get("PAPER_THRESHOLD", "0.0005"))
+    threshold = float(os.environ.get("PAPER_THRESHOLD", "0.0002"))
     latency_ns = int(float(os.environ.get("PAPER_LATENCY_SECONDS", "5")) * SECOND_NS)
+    symbols = os.environ.get("SYMBOLS", "BTC-USD,ETH-USD").split(",")
+    for symbol in symbols:
+        FILLS.labels(STRATEGY, signal_name, symbol)
+        POSITION.labels(STRATEGY, signal_name, symbol)
 
     fills = []
     for value in read_values(bootstrap_servers, group_id, fills_topic):
