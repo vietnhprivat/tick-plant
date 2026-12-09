@@ -1,7 +1,7 @@
 BASE ?= origin/main
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
-.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations
+.PHONY: help sync test fmt lint up deploy down reset logs topics producer consumer sink clickhouse gaps check-bars migrate check-migrations grafana
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -63,3 +63,6 @@ check-migrations:
 
 sink:
 	uv run python -m tickplant.sinks.clickhouse
+
+grafana:
+	@echo http://localhost:3001
