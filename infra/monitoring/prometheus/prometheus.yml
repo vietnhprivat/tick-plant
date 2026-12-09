@@ -11,6 +11,9 @@ scrape_configs:
   - job_name: signals
     static_configs:
       - targets: ["signals:8000"]
+  - job_name: paper-trader
+    static_configs:
+      - targets: ["paper-trader:8000"]
   - job_name: kafka-exporter
     static_configs:
       - targets: ["kafka-exporter:9308"]

@@ -9,7 +9,17 @@ from clickhouse_connect.driver.client import Client
 from confluent_kafka import Consumer
 from prometheus_client import Counter, Histogram, start_http_server
 
-from tickplant.models import Bar, Feature, Quote, Record, Signal, Spread, Trade, from_json
+from tickplant.models import (
+    Bar,
+    Feature,
+    PaperFill,
+    Quote,
+    Record,
+    Signal,
+    Spread,
+    Trade,
+    from_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +36,7 @@ TABLES: dict[type[Record], str] = {
     Spread: "spreads_1m",
     Feature: "features_10s",
     Signal: "signals_10s",
+    PaperFill: "paper_fills",
 }
 
 
@@ -64,6 +75,7 @@ def main() -> None:
         "derived.spreads.1m": Spread,
         "derived.features.10s": Feature,
         "derived.signals.10s": Signal,
+        "paper.fills": PaperFill,
     }
 
     client = clickhouse_connect.get_client(

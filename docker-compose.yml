@@ -149,6 +149,22 @@ services:
       - ./data/models:/models:ro
     restart: unless-stopped
 
+  paper-trader:
+    image: tick-plant
+    container_name: paper-trader
+    command: ["python", "-m", "tickplant.paper.main"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_TOPIC_TRADES: ${KAFKA_TOPIC_TRADES:-md.trades}
+      PAPER_SIGNAL: ${PAPER_SIGNAL:-ridge_1m}
+      PAPER_THRESHOLD: ${PAPER_THRESHOLD:-0.0005}
+      PAPER_LATENCY_SECONDS: ${PAPER_LATENCY_SECONDS:-5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    restart: unless-stopped
+
   flink-jobmanager:
     build: flink
     image: tick-plant-flink

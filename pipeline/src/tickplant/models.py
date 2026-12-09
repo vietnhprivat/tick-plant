@@ -87,7 +87,23 @@ class Signal:
     emitted_ts: int
 
 
-Record = Quote | Trade | Bar | Spread | Feature | Signal
+@dataclass(frozen=True, slots=True)
+class PaperFill:
+    venue: str
+    symbol: str
+    strategy: str
+    signal: str
+    fill_ts: int
+    trade_id: str
+    side: str
+    quantity: float
+    price: float
+    notional: float
+    position_after: float
+    signal_window_start: int
+
+
+Record = Quote | Trade | Bar | Spread | Feature | Signal | PaperFill
 
 
 def from_json[T: Record](model: type[T], value: bytes) -> T:
