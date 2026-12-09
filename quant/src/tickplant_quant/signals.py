@@ -16,6 +16,9 @@ SIGNAL_INTERVAL = "10s"
 LOOKBACK = "-1m"
 SIGNAL_SCHEMA = {"ts": pl.Datetime("ns", "UTC"), "predicted_return": pl.Float64}
 PREDICTION_SCHEMA = {"window_start": pl.Datetime("ns", "UTC"), "predicted_return": pl.Float64}
+SIGNAL_LEAD_NS = 1_000_000_000
+"""Signals reach the strategy this long before their ts, so a trade received early through
+clock skew still comes after its signal; the strategy trades on ts, so nothing leaks."""
 
 
 class SignalSource(Protocol):
@@ -139,7 +142,7 @@ def to_signals(frame: pl.DataFrame, instrument_id: InstrumentId) -> list[CustomD
     for timestamp, predicted_return in rows:
         signal = Signal(
             ts_event=timestamp,
-            ts_init=timestamp,
+            ts_init=timestamp - SIGNAL_LEAD_NS,
             instrument_id=instrument_id,
             predicted_return=predicted_return,
         )

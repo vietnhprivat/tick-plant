@@ -22,6 +22,7 @@ from nautilus_trader.model.enums import (
     OrderStatus,
 )
 from nautilus_trader.model.events import OrderFilled
+from nautilus_trader.model.identifiers import ClientOrderId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.model.orders import Order
@@ -95,7 +96,8 @@ def to_datetime(column: str) -> pl.Expr:
     return pl.from_epoch(column, time_unit="ns").dt.replace_time_zone("UTC")
 
 
-def fill_rows(engine: BacktestEngine) -> pl.DataFrame:
+def fill_rows(engine: BacktestEngine, trade_times: dict[ClientOrderId, int]) -> pl.DataFrame:
+    """Fills stamped with the exchange time of the trade each order was placed on."""
     rows = []
     for order in engine.cache.orders():
         for event in order.events:
@@ -103,7 +105,7 @@ def fill_rows(engine: BacktestEngine) -> pl.DataFrame:
                 continue
             rows.append(
                 {
-                    "ts": event.ts_event,
+                    "ts": trade_times[order.client_order_id],
                     "instrument_id": event.instrument_id.value,
                     "side": "buy" if event.order_side == OrderSide.BUY else "sell",
                     "quantity": event.last_qty.as_double(),
@@ -227,7 +229,7 @@ def summary(
 
 
 def collect_results(engine: BacktestEngine, strategy: ThresholdStrategy) -> BacktestResult:
-    fills = fill_rows(engine)
+    fills = fill_rows(engine, strategy.trade_times)
     positions = position_rows(engine)
     equity = pl.DataFrame(strategy.equity_rows, schema=EQUITY_SCHEMA)
     equity = equity.with_columns(ts=to_datetime("ts"))

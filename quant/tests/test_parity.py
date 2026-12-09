@@ -20,7 +20,8 @@ FIRST_WINDOW = datetime.datetime(2026, 12, 9, 0, 58, tzinfo=datetime.UTC)
 WINDOWS = 25
 EMISSION_LAG_NS = 16 * SECOND_NS
 TRADE_OFFSET_NS = 370_000_000
-SECONDS_WITHOUT_TRADES = {*range(50, 54), *range(100, 116), *range(200, 203)}
+SECONDS_WITHOUT_TRADES = {*range(50, 54), *range(70, 86), *range(200, 203)}
+RECEIVE_LAG_NS = 50_000_000
 RETURNS = [0.001, 0.001, -0.001, 0.0, -0.001, 0.001, 0.0001]
 METADATA = {
     "product_id": SYMBOL,
@@ -105,7 +106,10 @@ def build_trades() -> list[Trade]:
         timestamp = start + second * SECOND_NS
         price = f"{100 + (second * 7 % 11) * 0.03:.2f}"
         side = "buy" if second % 2 else "sell"
-        trades.append(Trade("coinbase", SYMBOL, str(second), price, "0.1", side, timestamp, 0))
+        received = timestamp + RECEIVE_LAG_NS
+        trades.append(
+            Trade("coinbase", SYMBOL, str(second), price, "0.001", side, timestamp, received)
+        )
     return trades
 
 
@@ -118,15 +122,14 @@ def write_market(features: list[Feature], trades: list[Trade]) -> None:
     write_lake("features_10s", pl.DataFrame(rows))
     trade_rows = []
     for trade in trades:
-        moment = to_datetime(trade.exchange_ts)
         trade_rows.append(
             {
                 "trade_id": trade.trade_id,
                 "price": float(trade.price),
                 "size": float(trade.size),
                 "taker_side": trade.taker_side,
-                "exchange_ts": moment,
-                "recv_ts": moment,
+                "exchange_ts": to_datetime(trade.exchange_ts),
+                "recv_ts": to_datetime(trade.recv_ts),
             }
         )
     write_lake("trades", pl.DataFrame(trade_rows))
@@ -163,7 +166,7 @@ def live_run(
         signals.append(signal)
         events.append((emitted_ts, signal))
     for trade in trades:
-        events.append((trade.exchange_ts, trade))
+        events.append((trade.recv_ts, trade))
     events.sort(key=lambda event: event[0])
     paper = PaperTrader(SIGNAL_NAME, DEFAULT_THRESHOLD, {})
     fills = []

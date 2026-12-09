@@ -108,6 +108,8 @@ class PaperTrader:
         """Trade towards the latest signal ready at this trade; earlier ready ones are moot."""
         signal = None
         while book.queue and self.fill_time(book.queue[0]) <= trade.exchange_ts:
+            if signal is not None:
+                SIGNALS_SKIPPED.labels("superseded").inc()
             signal = book.queue.popleft()
         if signal is None:
             return []
@@ -159,7 +161,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     start_http_server(int(os.environ.get("METRICS_PORT", "8000")))
-    for reason in ["replayed", "late", "stale", "unparseable"]:
+    for reason in ["replayed", "late", "superseded", "stale", "unparseable"]:
         SIGNALS_SKIPPED.labels(reason)
     bootstrap_servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     group_id = os.environ.get("KAFKA_GROUP_ID", "paper-trader")

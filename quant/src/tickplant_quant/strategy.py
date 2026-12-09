@@ -1,17 +1,23 @@
 import datetime
 from collections import deque
 from decimal import ROUND_CEILING, Decimal
+from typing import NamedTuple
 
 from nautilus_trader.common.events import TimeEvent
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.core.data import Data
 from nautilus_trader.model.data import DataType, TradeTick
 from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 from tickplant.timing import target_direction
 
 from tickplant_quant.signals import SIGNAL_CLIENT_ID, Signal
+
+
+class PendingSignal(NamedTuple):
+    ts: int
+    direction: int
 
 
 class ThresholdStrategyConfig(StrategyConfig, frozen=True):
@@ -50,7 +56,8 @@ class ThresholdStrategy(Strategy):
         self.equity_rows: list[dict] = []
         self.minimum_size_instruments: set[InstrumentId] = set()
         self.sub_minimum_orders = 0
-        self.pending: dict[InstrumentId, deque[tuple[int, int]]] = {}
+        self.pending: dict[InstrumentId, deque[PendingSignal]] = {}
+        self.trade_times: dict[ClientOrderId, int] = {}
 
     def on_start(self) -> None:
         for instrument_id in self.instrument_ids:
@@ -69,18 +76,21 @@ class ThresholdStrategy(Strategy):
         if not isinstance(data, Signal):
             return
         direction = target_direction(data.predicted_return, self.threshold)
-        self.pending[data.instrument_id].append((data.ts_event, direction))
+        self.pending[data.instrument_id].append(PendingSignal(data.ts_event, direction))
 
     def on_trade_tick(self, tick: TradeTick) -> None:
         pending = self.pending[tick.instrument_id]
-        direction = None
-        while pending and pending[0][0] <= tick.ts_event:
-            direction = pending.popleft()[1]
-        if direction is None:
+        signal = None
+        while pending and pending[0].ts <= tick.ts_event:
+            signal = pending.popleft()
+        if signal is None:
             return
-        self.trade_towards(tick.instrument_id, direction, tick.price.as_decimal())
+        self.trade_towards(tick, signal.direction)
 
-    def trade_towards(self, instrument_id: InstrumentId, direction: int, price: Decimal) -> None:
+    def trade_towards(self, tick: TradeTick, direction: int) -> None:
+        """Order towards direction at the trade; trade_times keeps its exchange time per order."""
+        instrument_id = tick.instrument_id
+        price = tick.price.as_decimal()
         current = self.portfolio.net_position(instrument_id)
         current_direction = position_direction(current)
         if direction == current_direction:
@@ -109,6 +119,7 @@ class ThresholdStrategy(Strategy):
             order_side=OrderSide.BUY if buying else OrderSide.SELL,
             quantity=instrument.make_qty(quantity),
         )
+        self.trade_times[order.client_order_id] = tick.ts_event
         self.submit_order(order)
 
     def record_equity(self, event: TimeEvent | None) -> None:
